@@ -38,7 +38,7 @@ process.env.XDG_DATA_HOME = `/tmp/jev-nostore-${process.pid}`
 const AUTO = { providerID: "opencode-decisions", id: "auto" }
 const SESSION = "ses_rest"
 
-function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: boolean; effort?: any } = {}) {
+function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: boolean; effort?: any; context?: any[] } = {}) {
   const calls: Array<{ providerID: string; id: string; variant?: string }> = []
   const store = new Map<string, any>()
   const hooks = new Map<string, (event: any) => Promise<void>>()
@@ -81,8 +81,7 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
         hooks.set(name, fn)
         return undefined
       },
-      // No transcript rows: neither the gate nor the resolve hook needs one.
-      context: async () => [],
+      context: async () => opts.context ?? [],
       get: async () => ({ data: { model: currentModel } }),
       switchModel: async (input: any) => {
         calls.push({ ...input.model })
@@ -275,6 +274,188 @@ describe("rest on the routed pick", () => {
       // No native switch row is added, so the pin must keep the earlier
       // switch row's `from` for `pinMatches` to recognize our placement.
       expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({ from: AUTO })
+    } finally {
+      ROUTE_PICK = undefined
+      if (savedBin === undefined) delete process.env.OPENCODE_BIN
+      else process.env.OPENCODE_BIN = savedBin
+      if (savedXdg === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = savedXdg
+      rmSync(cliDir, { recursive: true, force: true })
+    }
+  })
+
+  test("a held effort change survives dedup against a cached variant", async () => {
+    const cliDir = mkdtempSync(join(tmpdir(), "jev-cache-effort-cli-"))
+    const cliBin = join(cliDir, "opencode")
+    writeFileSync(
+      cliBin,
+      `#!/bin/sh\nprintf '%s' '[{"integrationID":"opencode","active":true,"value":{"type":"key","key":"test-key"}}]'\n`,
+    )
+    chmodSync(cliBin, 0o755)
+    const savedBin = process.env.OPENCODE_BIN
+    const savedXdg = process.env.XDG_DATA_HOME
+    process.env.OPENCODE_BIN = cliBin
+    process.env.XDG_DATA_HOME = cliDir
+    const now = Date.now()
+    ROUTE_PICK = "munito/warmbase#low"
+    try {
+      const host = await boot({
+        candidates: ["munito/warmbase", "zeta/strong"],
+        catalog: [
+          {
+            providerID: "munito",
+            id: "warmbase",
+            variants: [{ id: "low" }, { id: "high" }],
+            settings: { cache: { ttl: "1h" } },
+          },
+          { providerID: "zeta", id: "strong", variants: [{ id: "high" }] },
+        ],
+        context: [
+          {
+            type: "assistant",
+            model: { providerID: "munito", id: "warmbase" },
+            time: { created: now - 1_000 },
+            content: [{ type: "step-finish", tokens: { cache: { read: 10, write: 0 } } }],
+          },
+        ],
+      })
+      const selection = { providerID: "munito", id: "warmbase", variant: "high" }
+      host.setModel(selection)
+      host.store.set(`route-pin/${SESSION}`, { to: selection, from: AUTO, entry: AUTO })
+
+      // First turn caches a same-provider variant pick: the selection stays high.
+      await host.firePrompt("place the low variant")
+      const servedLow: any = { sessionID: SESSION, kind: "primary", model: { ...selection } }
+      await host.fireResolve(servedLow)
+      expect(servedLow.model).toMatchObject({ variant: "low" })
+
+      // A warm cross-model hold judges high. Dedup must compare the served low
+      // variant, not the selection, or the cached pick stays low.
+      ROUTE_PICK = "zeta/strong#high"
+      await host.firePrompt("hold this model")
+      const held: any = { sessionID: SESSION, kind: "primary", model: { ...selection } }
+      await host.fireResolve(held)
+      expect(held.model).toMatchObject({ variant: "high" })
+    } finally {
+      ROUTE_PICK = undefined
+      if (savedBin === undefined) delete process.env.OPENCODE_BIN
+      else process.env.OPENCODE_BIN = savedBin
+      if (savedXdg === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = savedXdg
+      rmSync(cliDir, { recursive: true, force: true })
+    }
+  })
+
+  test("a held effort differing from the selection variant is applied and stays owned", async () => {
+    const cliDir = mkdtempSync(join(tmpdir(), "jev-cache-effort-b-cli-"))
+    const cliBin = join(cliDir, "opencode")
+    writeFileSync(
+      cliBin,
+      `#!/bin/sh\nprintf '%s' '[{"integrationID":"opencode","active":true,"value":{"type":"key","key":"test-key"}}]'\n`,
+    )
+    chmodSync(cliBin, 0o755)
+    const savedBin = process.env.OPENCODE_BIN
+    const savedXdg = process.env.XDG_DATA_HOME
+    process.env.OPENCODE_BIN = cliBin
+    process.env.XDG_DATA_HOME = cliDir
+    const now = Date.now()
+    ROUTE_PICK = "munito/warmb2#low"
+    try {
+      const host = await boot({
+        candidates: ["munito/warmb2", "zeta/str2"],
+        catalog: [
+          {
+            providerID: "munito",
+            id: "warmb2",
+            variants: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            settings: { cache: { ttl: "1h" } },
+          },
+          { providerID: "zeta", id: "str2", variants: [{ id: "medium" }] },
+        ],
+        context: [
+          {
+            type: "assistant",
+            model: { providerID: "munito", id: "warmb2" },
+            time: { created: now - 1_000 },
+            content: [{ type: "step-finish", tokens: { cache: { read: 10, write: 0 } } }],
+          },
+        ],
+      })
+      const selection = { providerID: "munito", id: "warmb2", variant: "high" }
+      host.setModel(selection)
+      host.store.set(`route-pin/${SESSION}`, { to: selection, from: AUTO, entry: AUTO })
+      await host.firePrompt("place the low variant")
+
+      ROUTE_PICK = "zeta/str2#medium"
+      await host.firePrompt("hold with a different effort")
+      const applied: any = { sessionID: SESSION, kind: "primary", model: { ...selection } }
+      await host.fireResolve(applied)
+      expect(applied.model).toMatchObject({ variant: "medium" })
+      // The resolve path rewrites the pin to the selection, whose variant is
+      // deliberately different from the applied one.
+      expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({ to: selection })
+
+      const before = host.calls.length
+      await host.firePrompt("next turn still routes")
+      expect(host.calls).toHaveLength(before)
+      expect(host.events.some((e) => e.name === "route" && e.data.model === "munito/warmb2")).toBe(true)
+    } finally {
+      ROUTE_PICK = undefined
+      if (savedBin === undefined) delete process.env.OPENCODE_BIN
+      else process.env.OPENCODE_BIN = savedBin
+      if (savedXdg === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = savedXdg
+      rmSync(cliDir, { recursive: true, force: true })
+    }
+  })
+
+  test("a held effort on a different same-provider cached pick is applied", async () => {
+    const cliDir = mkdtempSync(join(tmpdir(), "jev-cache-effort-c-cli-"))
+    const cliBin = join(cliDir, "opencode")
+    writeFileSync(
+      cliBin,
+      `#!/bin/sh\nprintf '%s' '[{"integrationID":"opencode","active":true,"value":{"type":"key","key":"test-key"}}]'\n`,
+    )
+    chmodSync(cliBin, 0o755)
+    const savedBin = process.env.OPENCODE_BIN
+    const savedXdg = process.env.XDG_DATA_HOME
+    process.env.OPENCODE_BIN = cliBin
+    process.env.XDG_DATA_HOME = cliDir
+    const now = Date.now()
+    ROUTE_PICK = "munito/warmc2#low"
+    try {
+      const host = await boot({
+        candidates: ["munito/warmc2", "zeta/str3"],
+        catalog: [
+          {
+            providerID: "munito",
+            id: "warmc2",
+            variants: [{ id: "low" }, { id: "high" }],
+            settings: { cache: { ttl: "1h" } },
+          },
+          { providerID: "munito", id: "oth2", variants: [{ id: "high" }] },
+          { providerID: "zeta", id: "str3", variants: [{ id: "high" }] },
+        ],
+        context: [
+          {
+            type: "assistant",
+            model: { providerID: "munito", id: "warmc2" },
+            time: { created: now - 1_000 },
+            content: [{ type: "step-finish", tokens: { cache: { read: 10, write: 0 } } }],
+          },
+        ],
+      })
+      const selection = { providerID: "munito", id: "oth2", variant: "high" }
+      host.setModel(selection)
+      host.store.set(`route-pin/${SESSION}`, { to: selection, from: AUTO, entry: AUTO })
+      await host.firePrompt("place a cached pick on another model")
+
+      ROUTE_PICK = "zeta/str3#high"
+      await host.firePrompt("hold the cross-model pick")
+      const applied: any = { sessionID: SESSION, kind: "primary", model: { ...selection } }
+      await host.fireResolve(applied)
+      expect(applied.model).toMatchObject({ providerID: "munito", id: "warmc2", variant: "high" })
+      expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({ to: selection })
     } finally {
       ROUTE_PICK = undefined
       if (savedBin === undefined) delete process.env.OPENCODE_BIN

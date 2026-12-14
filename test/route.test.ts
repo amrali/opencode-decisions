@@ -1449,14 +1449,122 @@ describe("servedModelRef", () => {
 })
 
 describe("routeTurn cache stickiness", () => {
-  test("a warm model switch is held, even at high confidence", async () => {
+  test("a warm model switch holds the model but applies the judged effort", async () => {
     const outcome = await turn(PAIR_CONFIG, {
       cacheWarm: true,
       judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.99 } } }),
     })
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "high" })
+    expect(outcome.recordPin).toEqual({
+      to: { providerID: "acme", id: "base", variant: "high" },
+      from: { providerID: "acme", id: "base", variant: "default" },
+    })
+    expect(outcome.mode).toBe("pair")
+    expect(outcome.logs.some((l: string) => l.includes("held") && l.includes("cache still live") && l.includes("effort default → high"))).toBe(true)
+  })
+
+  test("a judged level the served model lacks maps to its nearest offered level", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#xhigh", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "high" })
+  })
+
+  test("a held effort change is applied below the model confidence bar", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.1 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "high" })
+  })
+
+  test("a judged level below the served model's minimum maps up to that minimum", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      cacheWarm: true,
+      levelsFor: async (providerID, modelID) =>
+        providerID === "acme" && modelID === "base" ? ["low", "medium", "high"] : ["none", "low", "medium", "high"],
+      judge: async () => ({ answers: { route: { choice: "acme/fast#none", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "low" })
+  })
+
+  test("a nearest-level tie prefers the stronger side", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      cacheWarm: true,
+      levelsFor: async (providerID, modelID) =>
+        providerID === "zeta" ? ["medium", "high", "xhigh"] : ["low", "high"],
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#medium", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "high" })
+  })
+
+  test("nearest-level mapping stays inside the agent's effort band", async () => {
+    const outcome = await turn(
+      { ...PAIR_CONFIG, candidates: [...CANDIDATES, { providerID: "zeta", modelID: "strong" }] },
+      {
+        cacheWarm: true,
+        profile: { id: "banded", effort: { min: "medium", max: "high" } },
+        levelsFor: async (providerID, modelID) =>
+          modelID === "strong" ? ["xhigh"] : ["none", "low", "medium", "high", "xhigh"],
+        judge: async () => ({ answers: { route: { choice: "zeta/strong#xhigh", confidence: 0.9 } } }),
+      },
+    )
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "high" })
+  })
+
+  test("a warm hold with the same effort leaves the turn untouched", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      current: { providerID: "acme", modelID: "base", variant: "high" },
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.9 } } }),
+    })
     expect(outcome.switchTo).toBeUndefined()
     expect(outcome.recordPin).toBeUndefined()
+  })
+
+  test("a served model with no variants holds the whole pick", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      current: { providerID: "plain", modelID: "litellm", variant: "default" },
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toBeUndefined()
     expect(outcome.logs.some((l: string) => l.includes("held") && l.includes("cache still live"))).toBe(true)
+  })
+
+  test("a plain model-switch target (no variant) holds the whole pick", async () => {
+    const outcome = await turn(
+      { ...PAIR_CONFIG, candidates: [...CANDIDATES, { providerID: "plain", modelID: "litellm" }] },
+      {
+        cacheWarm: true,
+        judge: async () => ({ answers: { route: { choice: "plain/litellm#default", confidence: 0.9 } } }),
+      },
+    )
+    expect(outcome.switchTo).toBeUndefined()
+  })
+
+  test("model-only routing holds the whole pick while warm", async () => {
+    const outcome = await turn(MODEL_CONFIG, {
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship", confidence: 0.99 } } }),
+    })
+    expect(outcome.switchTo).toBeUndefined()
+    expect(outcome.recordPin).toBeUndefined()
+  })
+
+  test("a held effort change names the served model in the routeTurn outcome", async () => {
+    // index.ts's resolve path rewrites recordPin.to to the session selection
+    // before persisting; the pure outcome still names the served model.
+    const outcome = await turn(PAIR_CONFIG, {
+      current: { providerID: "acme", modelID: "fast", variant: "high" },
+      pinFrom: CURRENT,
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#medium", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "fast", variant: "medium" })
+    expect(outcome.recordPin.from).toEqual({ providerID: "acme", id: "base", variant: "default" })
+    expect(outcome.recordPin.to).toEqual({ providerID: "acme", id: "fast", variant: "medium" })
   })
 
   test("a cold model switch proceeds under the normal bar", async () => {

@@ -3369,8 +3369,9 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
   let options: ModelOption[]
   let question: QuestionLike
   let lead: string
+  let currentLevels: string[] = []
   if (pairMode) {
-    const currentLevels = clampEffortLevels(
+    currentLevels = clampEffortLevels(
       (await input.levelsFor(input.current.providerID, input.current.modelID)).filter((l) =>
         EFFORT_ORDER.includes(l),
       ),
@@ -3438,6 +3439,27 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
   const targetKey = modelKeyOfRef(toRef(resolved.target))
   const targetVariant = normVariant(resolved.target.variant)
   if (input.cacheWarm === true && targetKey !== currentKey) {
+    // The held model keeps its cache, but the judged effort still decides the
+    // turn: a variant does not invalidate the cached prefix. A level the
+    // served model does not list is mapped to its nearest offered one.
+    let applyVariant: string | undefined
+    if (pairMode && currentLevels.length > 0) {
+      if (currentLevels.includes(targetVariant)) applyVariant = targetVariant
+      else if (EFFORT_ORDER.includes(targetVariant))
+        applyVariant = clampEffortLevels(currentLevels, { min: targetVariant, max: targetVariant })[0]
+    }
+    if (applyVariant && applyVariant !== currentRef.variant) {
+      logs.push(
+        `[jev] route: ${labelOfRef(toRef(resolved.target))} held - ${labelOfRef(currentRef)} prompt cache still live; effort ${currentRef.variant} → ${applyVariant}`,
+      )
+      return finalize({
+        switchTo: { providerID: currentRef.providerID, modelID: currentRef.id, variant: applyVariant },
+        recordPin: {
+          to: toRef({ providerID: currentRef.providerID, modelID: currentRef.id, variant: applyVariant }),
+          from: pinFromRef,
+        },
+      })
+    }
     logs.push(
       `[jev] route: ${labelOfRef(toRef(resolved.target))} held - ${labelOfRef(currentRef)} prompt cache still live`,
     )

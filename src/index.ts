@@ -4372,16 +4372,20 @@ export default Plugin.define({
             }
           }
 
-          // Deduplicate: the pre-judge emergency move may already sit exactly
-          // on the judge's pick - re-issuing the same switchModel would only
-          // add a transcript row and churn the pinned ref chain.
+          // Deduplicate: the pre-judge emergency move, or a cached pick already
+          // served by the resolve hook, may sit exactly on the judge's target -
+          // re-issuing the switch would only add a transcript row. Compare the
+          // served ref, not the selection: a same-provider cached pick can
+          // differ from the selection including its variant, and comparing
+          // against the selection would drop a held effort change whose level
+          // happens to match the selection.
           if (
             outcome?.switchTo &&
             refKey({
               providerID: outcome.switchTo.providerID,
               id: outcome.switchTo.modelID,
               variant: outcome.switchTo.variant,
-            }) === refKey(toRef(currentRef))
+            }) === refKey(toRef(servedRef))
           ) {
             outcome.switchTo = undefined
             outcome.recordPin = undefined

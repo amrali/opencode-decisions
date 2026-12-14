@@ -361,14 +361,18 @@ pin storage). Rationale worth remembering when extending it:
   those still bypass the prompt fail-safe.
 - **Prompt-cache stickiness** (2026-12-14): a model switch drops the prompt
   cache the current model has accumulated, so a routed pick now holds while
-  that cache is expected to be alive. It is a full freeze, not a raised
-  confidence bar: pair-mode confidence is thinly spread over up to 12 options
-  and never reaches a near-certainty bar, so any bar would either freeze
-  anyway or be meaningless. Effort-only changes stay free because a variant
-  does not invalidate the cached prefix. A turn starting on an entry is
-  always cold, so selecting the entry still places one pick; the freeze then
-  applies to later turns on that pick. No confidence override, no new
-  transcript row, no pin write on a hold.
+  that cache is expected to be alive. The freeze is on the model, not on the
+  effort: a variant does not invalidate the cached prefix, so a held pair-mode
+  pick still applies the judge's effort level to the served model (nearest
+  offered level when it is not listed), with no confidence gate. A target with
+  no effort level, like a plain model switch, has nothing to carry over and
+  holds whole, as do model-only picks and custom non-effort variants. Pair-mode confidence is thinly spread
+  over up to 12 options and never reaches a near-certainty bar, so a raised
+  bar would either freeze anyway or be meaningless; there is no confidence
+  override. A turn starting on an entry is always cold, so selecting the entry
+  still places one pick; the freeze then applies to later turns on that pick.
+  No new transcript row: the held effort rides the resolve hook, which writes
+  a pin as any same-model variant change does; a fully held pick writes none.
   The signal is a lifetime plus a touch anchor. OpenCode's
   `ModelInfo.settings.cache.ttl` (models.dev duration format) is the real
   declared lifetime when a model or provider config supplies it; the
