@@ -820,6 +820,76 @@ describe("agent-initiated escalation (approvals.escalation)", () => {
     expect(newer.message ?? "").toContain("second ask")
   })
 })
+
+describe("autoAnswers tool override", () => {
+  const ask = { questions: [{ question: "Which?", options: [{ label: "A" }, { label: "B" }] }] }
+
+  test("a failed judgment hands the question back to the original tool", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({ autoAnswers: true, screen: false, find: false, commands: false })
+    built.tools.set("question", {
+      name: "question",
+      description: "built-in",
+      input: {},
+      execute: async () => ({ output: ["human"] }),
+    })
+    await plugin.setup(built.ctx)
+    const overridden = built.tools.get("question")
+    expect(typeof overridden.execute).toBe("function")
+    const out = await overridden.execute(ask, { sessionID: "ses_primary" })
+    expect(out).toEqual({ output: ["human"] })
+    expect(built.synthetic).toHaveLength(0)
+    expect(built.events.some((e) => e.name === "error" && /autoAnswers/i.test(String(e.data?.message)))).toBe(true)
+  })
+
+  test("an aborted call fails the tool instead of opening the original question", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({ autoAnswers: true, screen: false, find: false, commands: false })
+    let called = 0
+    built.tools.set("question", {
+      name: "question",
+      description: "built-in",
+      input: {},
+      execute: async () => {
+        called++
+        return { output: ["human"] }
+      },
+    })
+    await plugin.setup(built.ctx)
+    const controller = new AbortController()
+    controller.abort()
+    await expect(built.tools.get("question").execute(ask, {
+      sessionID: "ses_primary",
+      signal: controller.signal,
+    })).rejects.toThrow(/aborted/)
+    expect(called).toBe(0)
+  })
+
+  test("a rebuilt transform does not nest a second judgment", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({ autoAnswers: true, screen: false, find: false, commands: false })
+    built.tools.set("question", {
+      name: "question",
+      description: "built-in",
+      input: {},
+      execute: async () => ({ output: ["human"] }),
+    })
+    await plugin.setup(built.ctx)
+    const wrapped = built.tools.get("question").execute
+    await plugin.setup(built.ctx)
+    expect(built.tools.get("question").execute).toBe(wrapped)
+  })
+
+  test("autoAnswers false leaves the built-in tool untouched", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({ autoAnswers: false, screen: false, find: false, commands: false })
+    const original = async () => ({ output: ["human"] })
+    built.tools.set("question", { name: "question", description: "built-in", input: {}, execute: original })
+    await plugin.setup(built.ctx)
+    expect(built.tools.get("question").execute).toBe(original)
+  })
+})
+
 describe("default-on feature wiring", () => {
   test("no options registers approval and compaction hooks", async () => {
     const plugin = await loadSetup()

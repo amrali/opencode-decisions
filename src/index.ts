@@ -76,6 +76,7 @@ import {
   oversizedRequest,
 } from "./compaction"
 import { runFind } from "./find"
+import { runQuestionAnswer } from "./question-answer"
 import { readStoreDbCredential, storeDbCandidates } from "./store-db"
 import {
   routableEffortLevels,
@@ -112,6 +113,7 @@ import {
   parseApprovalsPolicy,
   parseMinConfidence,
   parseNestedSessionPolicy,
+  parseQuestionAnswerOptions,
   nestedSessionDecision,
   NESTED_SESSION_ACTIONS,
   taskFromMessages,
@@ -266,6 +268,9 @@ import { join } from "node:path"
 
 const CONSOLE_ENDPOINT = CONSOLE_SYSTEMONE
 const DECIDE_CODEMODE = decideCodemodeShape()
+// Tool transforms can be rebuilt from the same definition; mark our wrapper
+// so a rebuilt snapshot never nests a second judgment around the first.
+const AUTO_ANSWERS_WRAPPED = Symbol.for("jev.autoAnswers.wrapped")
 
 type QuestionType = (typeof QUESTION_TYPES)[number]
 
@@ -2625,6 +2630,11 @@ export default Plugin.define({
     const doneCheckAuto = o.doneCheck?.auto === true
     const notifyBelow = clampThreshold(o.doneCheck?.notifyBelow, 0.01, 0.85, NOTIFY_BELOW_DEFAULT)
     const findEnabled = o.find !== false && o.find?.enabled !== false
+    // autoAnswers replaces the built-in `question` tool's execute with a
+    // judgment that supplies the answer, so an agent's question no longer
+    // waits for the human. On by default: `false` disables it, an object
+    // tunes minConfidence / margin / timeout / contextChars.
+    const autoAnswers = parseQuestionAnswerOptions(o.autoAnswers)
     const approvalsRaw: any = o.approvals
     const approvalsObj: any = typeof approvalsRaw === "object" && approvalsRaw !== null ? approvalsRaw : {}
     // On by default: omitting the key behaves like `approvals: true` (full
@@ -3145,6 +3155,12 @@ export default Plugin.define({
           : "off",
       })
       rows.push({ name: "find", state: findEnabled ? "on" : "off" })
+      rows.push({
+        name: "autoAnswers",
+        state: autoAnswers.enabled
+          ? `on · min ${autoAnswers.minConfidence.toFixed(2)} · margin ${autoAnswers.margin.toFixed(2)} · timeout ${autoAnswers.timeout}ms`
+          : "off",
+      })
       rows.push({
         name: "approvals",
         state: approvalsEnabled
@@ -5669,6 +5685,65 @@ export default Plugin.define({
             )
             return { content: report }
           },
+        })
+      })
+    }
+
+    // -- autoAnswers: answer the built-in `question` tool with a judgment --
+    // The host's question tool blocks on an interactive form, and neither
+    // execute.before (no answer field in the input) nor execute.after (runs
+    // only after the form settles) can supply an answer. Replacing the tool's
+    // execute is the only surface that avoids waiting for the human. The
+    // original execute is kept and called on every abstention so disabling the
+    // option or a failed judgment restores the built-in behaviour exactly.
+    if (autoAnswers.enabled) {
+      await (ctx as any).tool.transform((editor: any) => {
+        if (typeof editor.get !== "function" || typeof editor.update !== "function") {
+          console.log("[jev] autoAnswers: tool editor lacks get/update - skipped")
+          return
+        }
+        const builtin = editor.get("question")
+        if (!builtin || typeof builtin.execute !== "function") {
+          console.log("[jev] autoAnswers: built-in question tool unavailable - skipped")
+          return
+        }
+        if (
+          (builtin as any)[AUTO_ANSWERS_WRAPPED] ||
+          (builtin.execute as any)[AUTO_ANSWERS_WRAPPED]
+        ) {
+          return
+        }
+        const original = builtin.execute
+        editor.update("question", (tool: any) => {
+          const wrapped = async (input: any, toolCtx: any) => {
+            const sessionID = toolCtx?.sessionID
+            const outcome = await runQuestionAnswer(input, sessionID, {
+              options: autoAnswers,
+              judge: async (questions, state, signal, sid) =>
+                (await cachedJudge(questions as Question[], state, signal, sid)).reply,
+              tail: async (sid) => {
+                if (!sid || !(ctx as any).session?.context) return ""
+                const rows = contextRows(await (ctx as any).session.context({ sessionID: sid }))
+                return doneTranscript(rows, {
+                  maxMessages: 12,
+                  perMessageChars: 600,
+                  totalChars: autoAnswers.contextChars,
+                }).text
+              },
+              scrub: (text) => redactText(text).text,
+              onError: (message) => surfaceJev(`jev autoAnswers: ${message}`, sessionID),
+            }, toolCtx?.signal)
+            if (outcome.kind === "answered") {
+              console.log(`[jev] autoAnswers: answered ${outcome.output.length} question(s)`)
+              return { output: outcome.output }
+            }
+            if (outcome.reason === "aborted") throw new Error("jev: autoAnswers aborted")
+            console.log(`[jev] autoAnswers: ${outcome.reason} - handing back to you`)
+            return original(input, toolCtx)
+          }
+          ;(wrapped as any)[AUTO_ANSWERS_WRAPPED] = true
+          ;(tool as any)[AUTO_ANSWERS_WRAPPED] = true
+          tool.execute = wrapped
         })
       })
     }

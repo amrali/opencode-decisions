@@ -6477,3 +6477,235 @@ export function mergeApprovalStats(existing: unknown, event: ApprovalStatsEvent)
     last: new Date().toISOString().slice(0, 16),
   }
 }
+
+// ---------------------------------------------------------------------------
+// autoAnswers: decision-model answers for the built-in `question` tool
+// ---------------------------------------------------------------------------
+
+/** Opt-in shape for replacing the built-in question tool's `execute`. On by
+ * default: an absent key or `true` enables it, `false` or `enabled: false`
+ * disables it. Every other bad value falls back to the documented defaults. */
+export interface QuestionAnswerOptions {
+  enabled: boolean
+  /** Raw probability bar for a two-option question, 0.5-0.99. Wider
+   * questions use the same decisiveness, scaled to their option count. */
+  minConfidence: number
+  /** Absolute gap required between the winner and the runner-up. */
+  margin: number
+  /** Judge budget in ms, clamped to 2s-120s. */
+  timeout: number
+  /** Max conversation-tail chars sent with the question state. */
+  contextChars: number
+}
+
+/** `minConfidence` uses the approvals scale: the raw probability required
+ * when the question has two options. For N options we require
+ * `1/N + (2*minConfidence - 1) * (1 - 1/N)`, which keeps the same decisiveness
+ * as the option count grows. The margin is an absolute winner/runner-up gap. */
+export const QUESTION_ANSWER_DEFAULT_MIN_CONFIDENCE = 0.75
+export const QUESTION_ANSWER_DEFAULT_MARGIN = 0.2
+
+export function parseQuestionAnswerOptions(raw: unknown): QuestionAnswerOptions {
+  const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const enabled = enabledByDefault(raw)
+  const timeout =
+    typeof obj.timeout === "number" && Number.isFinite(obj.timeout) && obj.timeout > 0
+      ? Math.min(120_000, Math.max(2_000, obj.timeout))
+      : 8_000
+  const contextChars =
+    typeof obj.contextChars === "number" && Number.isFinite(obj.contextChars) && obj.contextChars > 0
+      ? Math.min(20_000, Math.max(1_000, Math.floor(obj.contextChars)))
+      : 6_000
+  return {
+    enabled,
+    minConfidence: clampThreshold(obj.minConfidence, 0.5, 0.99, QUESTION_ANSWER_DEFAULT_MIN_CONFIDENCE),
+    margin: clampThreshold(obj.margin, 0, 0.99, QUESTION_ANSWER_DEFAULT_MARGIN),
+    timeout,
+    contextChars,
+  }
+}
+
+/** One host `question` prompt, normalized across host shapes. `unusable`
+ * marks a prompt that cannot be mapped safely to a choice answer; it keeps its
+ * position so a batch answer never shifts onto the wrong question. */
+export interface QuestionPrompt {
+  question: string
+  header?: string
+  options: Array<{ label: string; description?: string }>
+  multiple: boolean
+  unusable: boolean
+}
+
+/** Normalize the tool input without dropping positions. The host's `Answer`
+ * shape is one string per prompt, so a dropped prompt would misalign answers. */
+export function questionPrompts(input: unknown): QuestionPrompt[] {
+  const raw = (input as any)?.questions
+  const list = Array.isArray(raw) ? raw : Array.isArray(input) ? input : []
+  return list.map((item: any) => {
+    if (!item || typeof item !== "object") {
+      return { question: "", options: [], multiple: false, unusable: true }
+    }
+    const question = typeof item.question === "string" ? item.question.trim() : ""
+    const header = typeof item.header === "string" ? item.header.trim() : ""
+    const options: Array<{ label: string; description?: string }> = []
+    const seen = new Set<string>()
+    let unusable = !question
+    for (const opt of Array.isArray(item.options) ? item.options : []) {
+      const label = typeof opt?.label === "string" ? opt.label.trim() : ""
+      if (!label || seen.has(label.toLowerCase())) {
+        unusable = true
+        continue
+      }
+      seen.add(label.toLowerCase())
+      const description = typeof opt.description === "string" ? opt.description.trim() : ""
+      options.push({ label, ...(description ? { description } : {}) })
+    }
+    // Fewer than two options has no bounded choice to judge; multi-select
+    // needs several answers, which a choice question cannot express.
+    if (options.length < 2 || item.multiple === true) unusable = true
+    return {
+      question,
+      ...(header ? { header } : {}),
+      options,
+      multiple: item.multiple === true,
+      unusable,
+    }
+  })
+}
+
+/** The typed questions sent to the judge, one choice per usable prompt.
+ * Every outbound string is scrubbed, including criteria keys; `keys` maps a
+ * scrubbed key back to the original label for the answer. A scrubbing
+ * collision fails the whole batch closed. */
+export interface QuestionAnswerPlan {
+  questions: QuestionLike[]
+  /** Question id, prompt index, scrubbed-key -> original-label map, and a
+   * case-folded map used for collision detection and answer lookup. */
+  map: Array<{
+    id: string
+    prompt: number
+    keys: Record<string, string>
+    folded: Record<string, string>
+  }>
+  collision: boolean
+}
+
+export function questionAnswerPlan(
+  prompts: QuestionPrompt[],
+  scrub: (text: string) => string,
+): QuestionAnswerPlan {
+  const questions: QuestionLike[] = []
+  const map: QuestionAnswerPlan["map"] = []
+  let collision = false
+  prompts.forEach((prompt, i) => {
+    if (prompt.unusable) return
+    const id = `q${i}`
+    // Null prototypes: a label like `__proto__` must be a real option, not a
+    // setter on Object.prototype that silently drops it from the judge's set.
+    const criteria: Record<string, string> = Object.create(null)
+    const keys: Record<string, string> = Object.create(null)
+    const folded: Record<string, string> = Object.create(null)
+    for (const option of prompt.options) {
+      const key = scrub(option.label).trim()
+      const lower = key.toLowerCase()
+      if (!key || Object.hasOwn(folded, lower)) {
+        collision = true
+        return
+      }
+      folded[lower] = option.label
+      keys[key] = option.label
+      criteria[key] = scrub(option.description || option.label)
+    }
+    if (collision) return
+    const header = prompt.header ? `Header: ${scrub(prompt.header)}. ` : ""
+    questions.push({
+      id,
+      type: "choice",
+      instructions:
+        `[question ${i + 1}] ${header}${scrub(prompt.question)}. ` +
+        "Pick the option the assistant should choose. Judge from the conversation tail and the wording of this question, not from option order.",
+      criteria,
+    })
+    map.push({ id, prompt: i, keys, folded })
+  })
+  return { questions, map, collision }
+}
+
+/** Named-state string for the judgment. Values stay verbatim; the caller
+ * scrubs the whole state before sending it. */
+export function questionAnswerState(tail: string, prompts: QuestionPrompt[]): string {
+  const blocks = prompts.map((prompt, i) => {
+    const header = prompt.header ? `Header: ${prompt.header}\n` : ""
+    const options = prompt.options
+      .map((option, j) => `${j + 1}. ${option.label}${option.description ? ` - ${option.description}` : ""}`)
+      .join("\n")
+    return `[question ${i + 1}]\n${header}Prompt: ${prompt.question}\nOptions:\n${options}${prompt.multiple ? "\n(Multiple options may be selected)" : ""}`
+  })
+  return `Conversation tail:\n${tail || "(none)"}\n\n${blocks.join("\n\n")}`
+}
+
+export type QuestionAnswerResult = { answers: string[] } | { reason: string }
+
+/** Map judged choices back to the host's one-string-per-prompt answer. The
+ * bar is chance-relative so it means the same thing for any option count;
+ * the margin keeps a near-tie with a high winner from auto-answering. A
+ * missing, unknown, or below-bar answer is an abstention, never a decision. */
+export function resolveQuestionAnswers(
+  prompts: QuestionPrompt[],
+  plan: QuestionAnswerPlan,
+  answers: Record<string, any> | undefined,
+  minConfidence: number,
+  margin: number,
+): QuestionAnswerResult {
+  const out: string[] = []
+  for (let i = 0; i < prompts.length; i++) {
+    const entry = plan.map.find((m) => m.prompt === i)
+    if (!entry) return { reason: `question ${i + 1} is not safe to auto-answer` }
+    const answer: any = answers?.[entry.id]
+    if (!answer || typeof answer !== "object" || Array.isArray(answer)) {
+      return { reason: `question ${i + 1}: malformed answer` }
+    }
+    if (answer.type !== undefined && answer.type !== "choice") {
+      return { reason: `question ${i + 1}: unexpected answer type` }
+    }
+    const choice = typeof answer.choice === "string" ? answer.choice.trim() : ""
+    if (!choice) return { reason: `question ${i + 1}: missing choice` }
+    // The judge sees scrubbed criteria keys, not raw labels. Match its choice
+    // against those keys and hand back the original label. A description that
+    // equals another label therefore cannot mis-map the answer.
+    const keys = Object.keys(entry.keys)
+    const matchedKey = keys.find((key) => key.toLowerCase() === choice.toLowerCase())
+    if (!matchedKey) return { reason: `question ${i + 1}: unknown choice "${choice.slice(0, 60)}"` }
+    const probabilities =
+      answer.probabilities && typeof answer.probabilities === "object" ? answer.probabilities : {}
+    const scores = keys.map((key) => probabilities[key])
+    if (scores.some((p) => typeof p !== "number" || !Number.isFinite(p) || p < 0 || p > 1)) {
+      return { reason: `question ${i + 1}: incomplete or invalid probability distribution` }
+    }
+    const sum = scores.reduce<number>((total, p) => total + (p as number), 0)
+    if (Math.abs(sum - 1) > 0.02) {
+      return { reason: `question ${i + 1}: probabilities sum to ${sum.toFixed(2)}, not 1` }
+    }
+    const winnerIndex = keys.indexOf(matchedKey)
+    const winner = scores[winnerIndex] as number
+    const max = Math.max(...(scores as number[]))
+    if (winner !== max || scores.filter((p) => p === max).length !== 1) {
+      return { reason: `question ${i + 1}: choice is not the unique maximum` }
+    }
+    const runnerUp = Math.max(...(scores as number[]).filter((_, j) => j !== winnerIndex))
+    const chance = 1 / keys.length
+    // The configured bar is the two-option probability; scale it to N options
+    // so the same setting means the same decisiveness for any question width.
+    const scaled = chance + (2 * minConfidence - 1) * (1 - chance)
+    if (winner < scaled) {
+      return {
+        reason: `question ${i + 1}: winner ${winner.toFixed(2)} below ${scaled.toFixed(2)} (bar ${minConfidence.toFixed(2)} scaled to ${keys.length} options)`,
+      }
+    }
+    if (winner - runnerUp < margin) {
+      return { reason: `question ${i + 1}: winner margin ${(winner - runnerUp).toFixed(2)} below ${margin.toFixed(2)}` }
+    }
+    out.push(entry.keys[matchedKey]!)
+  }
+  return { answers: out }
+}

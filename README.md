@@ -14,6 +14,7 @@ A **decision model** answers typed questions about content with calibrated proba
 | **Done-check** | At session idle, a completion probe notices if the agent stopped early - capped per user message and per session, silent when the turn is done. | off |
 | **Semantic search** | `jev_find` answers "where is this *discussed*?" - a decision-model cascade over the codebase for questions grep cannot phrase. | on |
 | **Approvals** | Permission requests are vetted (reversible? on-task? harmful?): routine work auto-runs, clearly harmful work is refused, you see only the uncertain middle. | on |
+| **Auto-answer questions** | The agent's `question` prompts are answered by the decision model instead of waiting for you, with a configurable `minConfidence` bar. | on |
 | **Compaction** | Context compaction keeps, truncates, or drops each tool call by decision-model verdict instead of summarizing - user and assistant text stays verbatim. | on |
 
 Clean verdicts cost nothing: a passing screen, a delegated approval, or a likely-done probe writes nothing to the transcript and stays UI-only.
@@ -110,6 +111,7 @@ Screening, scrubbing, the judgment tools (including `jev_find`), approvals, comp
         "effort": { "mode": "pair" },  // pair mode by default; "always" also routes hand-picked models
         "doneCheck": { "auto": true }, // idle completion probe
         "find": { "enabled": true },   // semantic code search (on by default; false removes it)
+        "autoAnswers": { "minConfidence": 0.75 }, // auto-answer bar for two-option questions; scales with wider ones
         "approvals": true,             // vetted permission requests (on by default; false opts out)
         "compaction": { "mode": "replace" } // on by default; false or enabled:false opts out
       },
@@ -135,6 +137,7 @@ Screening, scrubbing, the judgment tools (including `jev_find`), approvals, comp
 | `effort` | `{ "mode": "pair" }` | [Model routing](docs/routing.md) |
 | `doneCheck` | off | [Done-check](docs/done-check.md) |
 | `find` | on | [Semantic search](docs/find.md) |
+| `autoAnswers` | on | [Auto-answer questions](docs/question-auto-answer.md) |
 | `approvals` | on (`false` opts out) | [Approvals](docs/approvals.md) |
 | `compaction` | on (`false` or `{ "enabled": false }` opts out) | [Compaction](docs/compaction.md) |
 | `toasts` | `error` floor for every event | [Event toasts](docs/tools.md#event-toasts-toasts) |
@@ -158,6 +161,7 @@ Screening, scrubbing, the judgment tools (including `jev_find`), approvals, comp
 | [Model routing](docs/routing.md) | the `Auto` entry, effort routing, candidate sources |
 | [Done-check](docs/done-check.md) | the idle completion probe |
 | [Semantic search](docs/find.md) | semantic code search |
+| [Auto-answer questions](docs/question-auto-answer.md) | decision-model answers to `question` calls, confidence bar |
 | [Approvals](docs/approvals.md) | vetted permissions, gates, the host/plugin permission split |
 | [Compaction](docs/compaction.md) | decision-model compaction, modes, idle triggers |
 | [Provider & credentials](docs/provider.md) | deployments, credential chains, error surfacing |

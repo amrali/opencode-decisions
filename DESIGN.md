@@ -832,6 +832,28 @@ because nesting can be legitimate in custom agents; strict setups opt into
 `"deny"`. Outcomes carry `reason/nested` in the stats bands and the RPC
 approval event.
 
+Auto-answer questions (2026-12). The approvals rule above deliberately does
+not judge the `question` tool's *request*, because asking has no side effect.
+Judging its *answer* is a different matter: the host's tool blocks on an
+interactive form, and neither `execute.before` (the input has no answer field)
+nor `execute.after` (it runs only after the form settles) can supply one.
+`permission.evaluate` only approves running the tool. The plugin therefore
+replaces the built-in tool's `execute` through `tool.transform`, on by default,
+and keeps the original function for every abstention. Each single-select
+question becomes one `choice` judgment over scrubbed option labels, accepted
+only when the winner clears `autoAnswers.minConfidence` and the
+`autoAnswers.margin` gap. The bar uses the approvals scale: it is the raw
+probability required for a two-option question (default `0.75`), scaled to
+`1/N + (2 × bar - 1) × (1 - 1/N)` for wider ones so one setting keeps the same
+decisiveness at any option count; the margin stops a narrow win from being
+auto-answered. A below-bar, malformed, or timed-out answer hands the question
+back to the human. Choice questions cannot express a free-form answer
+or several selections, so option-free and `multiple` prompts stay with the
+human. The tool row itself is the visible record, so the feature
+adds no transcript row and no RPC event on success; real judgment faults use
+the existing `[jev-error]` surface (event first, row fallback), and a caller
+abort fails the tool call instead of re-prompting.
+
 Agent-initiated escalation (2026-11). With `onGate`/`onRefuse` at their
 `"deny"` defaults a gated or judged-refused action dies silently, and the
 observed counter-move is worse than a prompt: the agent retries the same
