@@ -1112,6 +1112,8 @@ export interface PoolModel {
   /** Monthly price of the Go plan whose allowance `monthlyLimitUsd` states;
    * set whenever that is, so the factor uses the subscribed plan's price. */
   goPlanUsd?: number
+  /** models.dev v2 pricing modifier in force at routing time (1 when none). */
+  pricingFactor?: number
   /** 1-based position in the public top-models list, when ranked. */
   usageRank?: number
   /** Benchmark observations from the model's opencode.ai/data page. The
@@ -1252,6 +1254,100 @@ export function modelCost(info: unknown, kind: "input" | "output"): number | und
   const values = Array.isArray(cost) ? cost.flatMap(fromCost) : fromCost(cost)
   const finite = values.filter((value) => Number.isFinite(value) && value >= 0)
   return finite.length > 0 ? Math.min(...finite) : undefined
+}
+
+const MODELS_DEV_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const
+const MODELS_DEV_KEYS = new Set(["utc_days", "utc_hours", "date", "all", "any", "not"])
+
+/** Maps a models.dev v2 provider shard to `provider/model` -> its cost
+ * multipliers. Shards without multipliers produce no entries. */
+export function parseModelsDevMultipliers(json: unknown, providerID: string): Map<string, unknown[]> {
+  const out = new Map<string, unknown[]>()
+  const models = (json as any)?.models
+  if (!models || typeof models !== "object") return out
+  for (const [id, model] of Object.entries(models)) {
+    const rules = (model as any)?.cost?.multipliers
+    if (Array.isArray(rules) && rules.length > 0) out.set(`${providerID}/${id}`, rules)
+  }
+  return out
+}
+
+/** The multiplier in force right now. Literal UTC weekdays, clock windows and
+ * dates are decidable for a router and applied; service tiers, batch calls,
+ * regions and named holidays depend on requests the plugin never makes, so
+ * rules mentioning them are skipped. Rules compose by multiplication. */
+export function costMultiplierFactor(multipliers: unknown, at: Date = new Date()): number {
+  if (!Array.isArray(multipliers)) return 1
+  const day = MODELS_DEV_DAYS[at.getUTCDay()] ?? ""
+  const clock = `${String(at.getUTCHours()).padStart(2, "0")}:${String(at.getUTCMinutes()).padStart(2, "0")}`
+  const date = at.toISOString().slice(0, 10)
+  const known = (when: any): boolean => {
+    if (!when || typeof when !== "object" || Array.isArray(when)) return false
+    return Object.keys(when).every((key) => {
+      if (!MODELS_DEV_KEYS.has(key)) return false
+      if (key === "all" || key === "any") {
+        return Array.isArray(when[key]) && when[key].every(known)
+      }
+      return key !== "not" || known(when.not)
+    })
+  }
+  const ops = ["equals", "in", "gt", "gte", "lt", "lte"]
+  const clockShape = /^\d{2}:\d{2}$/
+  const compare = (value: unknown, condition: any, clockValue = false): boolean => {
+    if (!condition || typeof condition !== "object") return false
+    const present = ops.filter((op) => condition[op] !== undefined)
+    if (present.length === 0) return false
+    // Every operator on one condition must hold: `{ gte, lt }` is a window,
+    // not two independent ways to match. Malformed clock refs fail closed.
+    return present.every((op) => {
+      const ref = condition[op]
+      if (op === "in") {
+        return (
+          Array.isArray(ref) &&
+          typeof value === "string" &&
+          ref.every((item) => typeof item === "string" && (!clockValue || clockShape.test(item))) &&
+          ref.includes(value)
+        )
+      }
+      if (typeof value !== "string" || typeof ref !== "string") return false
+      if (clockValue && (!clockShape.test(value) || !clockShape.test(ref))) return false
+      if (op === "equals") return value === ref
+      if (op === "gt") return value > ref
+      if (op === "gte") return value >= ref
+      if (op === "lt") return value < ref
+      if (op === "lte") return value <= ref
+      return false
+    })
+  }
+  const matches = (when: any): boolean => {
+    if (!when || typeof when !== "object" || Array.isArray(when)) return false
+    // Leaf conditions at a node AND with each other and with every boolean
+    // child: a weekday rule wrapping hour windows in `any` still binds the day.
+    if (when.utc_days !== undefined && !compare(day, when.utc_days)) return false
+    if (when.utc_hours !== undefined && !compare(clock, when.utc_hours, true)) return false
+    if (when.date !== undefined && !compare(date, when.date)) return false
+    if (when.all !== undefined && !when.all.every(matches)) return false
+    if (when.any !== undefined && !when.any.some(matches)) return false
+    if (when.not !== undefined && matches(when.not)) return false
+    return true
+  }
+  const factorOf = (factor: unknown): number => {
+    if (typeof factor === "number" && Number.isFinite(factor) && factor >= 0) return factor
+    const text = (factor as any)?.text
+    if (typeof text === "number" && Number.isFinite(text) && text >= 0) return text
+    // shortcut: a nested per-input/cache factor collapses to its output price,
+    // the closer proxy for the combined cheap-axis cost; extend if those differ.
+    const nested = [text?.output, text?.input?.price].find(
+      (value) => typeof value === "number" && Number.isFinite(value) && value >= 0,
+    )
+    return nested ?? 1
+  }
+  let factor = 1
+  for (const rule of multipliers) {
+    if (!known(rule?.when) || !matches(rule.when)) continue
+    factor *= factorOf(rule.factor)
+  }
+  return factor
 }
 
 /** Reads a model's cache-read price per Mtok across the catalog's shapes
@@ -1738,13 +1834,13 @@ export function effectiveInputPrice(model: PoolModel): number | undefined {
  * prices caching in, so a model with a steep cache discount is not ranked by
  * its list input price. A model with a known OpenCode Go allowance is scaled
  * by its plan's price over that allowance: the same token costs less when the
- * plan includes more of it. */
+ * plan includes more of it, and by any models.dev v2 modifier in force. */
 export function poolRunCost(model: PoolModel): number | undefined {
   const input = effectiveInputPrice(model)
   const output = modelOutputPrice(model)
   const raw = input === undefined ? output : output === undefined ? input : input + output
   if (raw === undefined) return undefined
-  return raw * goAllowanceFactor(model.monthlyLimitUsd, model.goPlanUsd)
+  return raw * goAllowanceFactor(model.monthlyLimitUsd, model.goPlanUsd) * (model.pricingFactor ?? 1)
 }
 
 /** True when a model belongs to the small-model class the default `auto` pool

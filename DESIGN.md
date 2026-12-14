@@ -194,7 +194,16 @@ pin storage). Rationale worth remembering when extending it:
   cost key, then cache-adjusted token cost - measured
   `tokenPricesUsdPer1M` where present, else the catalog's list and
   cache-read prices, weighted by the measured `cacheRatio` so a steep
-  cache discount is priced in. Strength reads the benchmark results on each
+  cache discount is priced in. The same cost carries two modifiers: the Go
+   plan's allowance factor (`planUsd / monthlyLimitUsd`, from the Go models
+   endpoint, `opencode-go` only) and models.dev v2 time-based
+   `cost.multipliers` (one small shard per host provider, cached a day,
+   evaluated at ranking time). Literal UTC weekdays, clock windows and dates
+   are decidable for a router; service-tier, batch, region and named-holiday
+   rules are skipped. A missing or failed source leaves the price unmodified
+   rather than guessing; shard refreshes run in the background, so the first
+   ranking after a TTL expiry uses unmodified prices until the shard answers.
+   OpenCode's `model.list()` exposes no multipliers, hence the separate source. Strength reads the benchmark results on each
   model's opencode.ai/data page: one small fetch per window model, once a day,
   snapshotted in plugin storage (the per-model page is the only source; the
   dashboard and `index.json` carry no benchmarks). Every result in the 0-100

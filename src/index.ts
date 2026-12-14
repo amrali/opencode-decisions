@@ -169,6 +169,8 @@ import {
   parseCatalogIdentity,
   catalogProviderIDs,
   catalogSnapshot,
+  costMultiplierFactor,
+  parseModelsDevMultipliers,
   type CatalogSnapshot,
   providerCanonicalMap,
   isConsoleProviderID,
@@ -1263,6 +1265,63 @@ async function hostCatalogList(
   return (await hostCatalogRead(ctx, domain, input)).value
 }
 
+// models.dev v2 pricing modifiers, read from one shard per host provider. The
+// shards are small and cached per provider; a failed or missing shard leaves
+// that provider's prices unmodified. Refreshes are background work, so a
+// provider's modifiers are dropped at expiry until a fresh shard answers.
+const MODELS_DEV_SHARDS = "https://models.dev/experimental/v2.0/providers"
+const MODELS_DEV_TTL = 24 * 60 * 60_000
+const MODELS_DEV_RETRY = 60 * 60_000
+const MODELS_DEV_MULTIPLIERS = new Map<string, unknown[]>()
+const MODELS_DEV_AT = new Map<string, number>()
+
+function dropModelsDevMultipliers(providerID: string): void {
+  for (const key of MODELS_DEV_MULTIPLIERS.keys()) {
+    if (key.startsWith(`${providerID}/`)) MODELS_DEV_MULTIPLIERS.delete(key)
+  }
+}
+
+async function loadModelsDevMultipliers(providerIDs: Iterable<string>): Promise<void> {
+  const now = Date.now()
+  const pending = [...providerIDs].filter(
+    (id) => id !== "" && now - (MODELS_DEV_AT.get(id) ?? 0) >= MODELS_DEV_TTL,
+  )
+  if (pending.length === 0) return
+  // Expire before fetching: the first prompt after the TTL must not rank by
+  // last week's modifiers while the new shard is still in flight.
+  for (const id of pending) dropModelsDevMultipliers(id)
+  await Promise.all(
+    pending.map(async (id) => {
+      // Mark attempted first so a slow shard is not re-requested every prompt.
+      MODELS_DEV_AT.set(id, now)
+      try {
+        const response = await fetch(`${MODELS_DEV_SHARDS}/${encodeURIComponent(id)}.json`, {
+          signal: AbortSignal.timeout(10_000),
+        })
+        if (!response.ok) throw new Error(`models.dev answered ${response.status}`)
+        const parsed = parseModelsDevMultipliers(await response.json(), id)
+        dropModelsDevMultipliers(id)
+        for (const [key, rules] of parsed) MODELS_DEV_MULTIPLIERS.set(key, rules)
+      } catch {
+        dropModelsDevMultipliers(id)
+        MODELS_DEV_AT.set(id, now - MODELS_DEV_TTL + MODELS_DEV_RETRY)
+      }
+    }),
+  )
+}
+
+function registryProviderIDs(registry: unknown): string[] {
+  const entries = (registry as any)?.data ?? registry
+  const list: any[] = Array.isArray(entries)
+    ? entries
+    : entries && typeof entries === "object"
+      ? Object.entries(entries).map(([id, value]) => ({ id, ...(value as any) }))
+      : []
+  return list
+    .map((entry) => entry?.id)
+    .filter((id: unknown): id is string => typeof id === "string" && id !== "")
+}
+
 /** Re-read the host's provider allowlist for auto routing, its pools and the
  * picker. The location-scoped provider registry is authoritative; the model
  * catalog (all model types, including decision-only providers) can only narrow
@@ -1291,6 +1350,7 @@ async function refreshHostProviderGate(ctx: any): Promise<void> {
       : fromRegistry
   }
   PROVIDER_CANONICAL = providerCanonicalMap(registryRead.value)
+  void loadModelsDevMultipliers(registryProviderIDs(registryRead.value))
   if (!GATE_DIAGNOSTIC_LOGGED) {
     GATE_DIAGNOSTIC_LOGGED = true
     const enabled = HOST_PROVIDER_GATE.enabled
@@ -1770,6 +1830,7 @@ function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> 
       usageRank: rank,
       benchmarks,
       ...goAllowanceFacts(providerID, modelID),
+      pricingFactor: costMultiplierFactor(MODELS_DEV_MULTIPLIERS.get(`${providerID}/${modelID}`)),
     }
     // Collapse one canonical model served by several providers (and the two
     // Console plans before identities are known) by cheapest run cost. Without

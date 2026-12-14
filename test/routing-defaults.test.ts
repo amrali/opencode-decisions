@@ -3,6 +3,8 @@ import {
   catalogModelFacts,
   catalogProviderIDs,
   catalogSnapshot,
+  costMultiplierFactor,
+  parseModelsDevMultipliers,
   cheapestModels,
   cheaperPoolModel,
   defaultPoolSplit,
@@ -950,6 +952,60 @@ describe("pool size and cost helpers", () => {
     expect(effectiveInputPrice(cached)).toBeCloseTo(0.19)
     expect(modelOutputPrice(cached)).toBe(2)
     expect(poolRunCost(cached)).toBeCloseTo(2.19)
+  })
+
+  test("models.dev pricing modifiers scale the run cost when in force", () => {
+    const model = { ...poolModel("deepseek-v4.1-flash", 0.15, 0.5), pricingFactor: 2 }
+    expect(poolRunCost(model)).toBeCloseTo(1.3)
+    expect(poolRunCost({ ...model, pricingFactor: undefined })).toBeCloseTo(0.65)
+  })
+
+  test("only decidable time modifiers apply, and they compose", () => {
+    const window = {
+      utc_days: { in: ["mon", "tue", "wed", "thu", "fri"] },
+      any: [
+        { all: [{ utc_hours: { gte: "01:00" } }, { utc_hours: { lt: "04:00" } }] },
+        { all: [{ utc_hours: { gte: "06:00" } }, { utc_hours: { lt: "10:00" } }] },
+      ],
+    }
+    const rules = [{ when: window, factor: 2 }]
+    expect(costMultiplierFactor(rules, new Date("2026-12-09T02:30:00Z"))).toBe(2) // Wednesday
+    expect(costMultiplierFactor(rules, new Date("2026-12-12T02:30:00Z"))).toBe(1) // Saturday
+    expect(costMultiplierFactor(rules, new Date("2026-12-09T12:00:00Z"))).toBe(1)
+    expect(costMultiplierFactor([{ when: { utc_hours: { gte: "14:00" } }, factor: { text: 0.5 } }], new Date("2026-12-09T15:00:00Z"))).toBe(0.5)
+    // Service tiers, regions and batch calls cannot be decided by the router.
+    expect(costMultiplierFactor([{ when: { service_tier: { equals: "priority" } }, factor: 2 }])).toBe(1)
+    expect(costMultiplierFactor([{ when: { any: [window, { region: { equals: "eu" } }] }, factor: 2 }], new Date("2026-12-09T02:30:00Z"))).toBe(1)
+  })
+
+  test("modifier conditions AND their operators and all boolean children", () => {
+    const at = new Date("2026-12-09T22:00:00Z") // Wednesday, 22:00 UTC
+    expect(costMultiplierFactor([{ when: { utc_hours: { gte: "09:00", lt: "17:00" } }, factor: 2 }], at)).toBe(1)
+    expect(costMultiplierFactor([{ when: { utc_hours: { gte: "20:00", lt: "23:00" } }, factor: 2 }], at)).toBe(2)
+    const both = {
+      all: [{ utc_days: { in: ["wed"] } }],
+      any: [{ utc_hours: { gte: "22:00" } }],
+    }
+    expect(costMultiplierFactor([{ when: both, factor: 3 }], at)).toBe(3)
+    expect(costMultiplierFactor([{ when: both, factor: 3 }], new Date("2026-12-10T22:00:00Z"))).toBe(1)
+    // A malformed clock ref is not silently compared as a string.
+    expect(costMultiplierFactor([{ when: { utc_hours: { gte: "9:00" } }, factor: 2 }], at)).toBe(1)
+    // Literal UTC dates are decidable, unlike a named holiday rule.
+    expect(costMultiplierFactor([{ when: { date: { equals: "2026-12-09" } }, factor: 2 }], at)).toBe(2)
+  })
+
+  test("a v2 provider shard yields only models with multipliers", () => {
+    const parsed = parseModelsDevMultipliers(
+      {
+        models: {
+          "deepseek-v4.1-flash": { cost: { multipliers: [{ when: {}, factor: 2 }] } },
+          free: { cost: { input: { price: 0 } } },
+        },
+      },
+      "opencode-go",
+    )
+    expect(parsed.get("opencode-go/deepseek-v4.1-flash")).toEqual([{ when: {}, factor: 2 }])
+    expect(parsed.has("opencode-go/free")).toBe(false)
   })
 
   test("measured token prices outrank the catalog list on both sides", () => {
