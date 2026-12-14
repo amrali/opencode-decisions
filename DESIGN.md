@@ -97,8 +97,8 @@ pin storage). Rationale worth remembering when extending it:
   candidates, sources, and fallback) before offering options - so
   configuration overlap can never make the two compete for a model. Review
   turns use their own criteria (correctness and thoroughness over cost), and
-  a route pin records the parked-from entry so the idle reset restores the
-  right one. The deprecated `auto` key and the legacy flat object are parsed
+  a route pin records which entry armed the pick so the two entries stay
+  distinct after a turn. The deprecated `auto` key and the legacy flat object are parsed
   into the same record with a one-line notice.
 - **Agent profiles** (`agents`): the session's active agent (`build`, `plan`,
   `explore`, or a custom subagent id) is the stance signal the user already
@@ -300,8 +300,8 @@ pin storage). Rationale worth remembering when extending it:
   concept, so the plugin registers `opencode-decisions/auto` itself via
   `ctx.provider.transform` (Provider.Info.empty + Model.Info.default, a
   closed-port base URL so a direct invocation fails fast instead of
-  hanging - fail-visible, never fail-silent). The entry is only ever a
-  *resting point* the plugin routes away from.
+  hanging - fail-visible, never fail-silent). Selecting the entry arms
+  routing; after a turn the session rests on the real pick.
   `routes.<id>.fallback` exists because a failure *at* auto would otherwise
   leave the turn running on a dead model - the adapter (not the logic)
   switches to the fallback, keeping it pinned so the loop continues.
@@ -399,7 +399,7 @@ asked, so it carries extra invariants beyond fail-open:
   subscription surface differs across OpenCode versions (async-iterable
   stream vs effect-style `subscribe(name, handler)`), so setup tries both
   and logs a skip when neither fits. The payload extractor (`idleSessionID`
-  in logic.ts) is shared with the resting reset and idle-compaction and
+  in logic.ts) is shared with idle-compaction and
   normalizes both eras: v2 events carry the session in `data.sessionID`,
   legacy shapes in `properties`/top level - reading the wrong field does not
   error, it just sees no idle events at all and every idle feature silently
@@ -511,7 +511,7 @@ or unavailable `./rpc` export can never stop the panel module from loading
 
 ## TUI audit panel
 
-`tui.ts` records every UI-only RPC event - screen verdicts, failed calls,
+`tui.ts` records the judged-event diagnostics - screen verdicts, failed calls,
 config faults, scrub hits, and approval resolutions - into a durable
 200-entry `jev-audit` ring; `audit-panel.tsx` is a pure renderer. `/jev-audit`
 toggles the panel: events render oldest first as

@@ -139,6 +139,7 @@ import {
   emergencyRealModel,
   entryExitPin,
   pinOwnPick,
+  pinVariantDrift,
   effortRoutingEnabled,
   anyProfileEffortAlways,
   effectiveEffortMode,
@@ -377,16 +378,23 @@ const CLI_CREDENTIALS_DIR: Record<string, string | undefined> = {}
 // "dead" mark must not hide a credential that is now readable.
 const CLI_CREDENTIALS_DEAD: Record<string, string | undefined> = {}
 
+// The store address is more than XDG_DATA_HOME: the db fallback uses HOME and
+// the subprocess channel depends on OPENCODE_BIN. Cache entries are only valid
+// for the exact store combination they were read from.
+function cliStoreKey(): string {
+  return `${process.env.XDG_DATA_HOME ?? ""}|${homedir()}|${process.env.OPENCODE_BIN ?? "opencode,opencode2"}`
+}
+
 async function loadCliStoreCredential(integration: string): Promise<Credential | undefined> {
-  const dataDir = process.env.XDG_DATA_HOME ?? ""
+  const storeKey = cliStoreKey()
   const cached = CLI_CREDENTIALS[integration]
-  if (cached && CLI_CREDENTIALS_DIR[integration] === dataDir) return cached
+  if (cached && CLI_CREDENTIALS_DIR[integration] === storeKey) return cached
   if (cached) {
     // A credential cached from another store must not be reused here.
     delete CLI_CREDENTIALS[integration]
     delete CLI_CREDENTIALS_DIR[integration]
   }
-  if (integration in CLI_CREDENTIALS_DEAD && CLI_CREDENTIALS_DEAD[integration] === dataDir) return undefined
+  if (integration in CLI_CREDENTIALS_DEAD && CLI_CREDENTIALS_DEAD[integration] === storeKey) return undefined
   // Channel 1: the CLI's own store export. Candidate binaries are tried in
   // order and none short-circuits the loop: different installed builds can
   // read different store shows, and one binary refusing (a wrapped build
@@ -408,9 +416,9 @@ async function loadCliStoreCredential(integration: string): Promise<Credential |
           ...(meta?.type ? { type: meta.type } : {}),
           ...(meta?.expiresAt ? { expiresAt: meta.expiresAt } : {}),
         }
-        CLI_CREDENTIALS_DIR[integration] = dataDir
-        // A dead mark from another data dir must not survive this success:
-        // switching back to that dir later would skip a now-live store.
+        CLI_CREDENTIALS_DIR[integration] = storeKey
+        // A dead mark from another store must not survive this success:
+        // switching back to that store later would skip a now-live one.
         delete CLI_CREDENTIALS_DEAD[integration]
         return CLI_CREDENTIALS[integration]
       }
@@ -434,12 +442,12 @@ async function loadCliStoreCredential(integration: string): Promise<Credential |
         type: found.type,
         ...(found.expiresAt ? { expiresAt: found.expiresAt } : {}),
       }
-      CLI_CREDENTIALS_DIR[integration] = dataDir
+      CLI_CREDENTIALS_DIR[integration] = storeKey
       delete CLI_CREDENTIALS_DEAD[integration]
       return CLI_CREDENTIALS[integration]
     }
   }
-  CLI_CREDENTIALS_DEAD[integration] = dataDir
+  CLI_CREDENTIALS_DEAD[integration] = storeKey
   return undefined
 }
 
@@ -1350,7 +1358,11 @@ async function refreshHostProviderGate(ctx: any): Promise<void> {
       : fromRegistry
   }
   PROVIDER_CANONICAL = providerCanonicalMap(registryRead.value)
-  void loadModelsDevMultipliers(registryProviderIDs(registryRead.value))
+  // Only providers the host still serves contribute price modifiers.
+  const shardProviders = registryProviderIDs(registryRead.value).filter(
+    (id) => !HOST_PROVIDER_GATE.enabled || HOST_PROVIDER_GATE.enabled.has(id),
+  )
+  void loadModelsDevMultipliers(shardProviders)
   if (!GATE_DIAGNOSTIC_LOGGED) {
     GATE_DIAGNOSTIC_LOGGED = true
     const enabled = HOST_PROVIDER_GATE.enabled
@@ -2236,10 +2248,9 @@ const DONE_QUESTION: Question = {
 // OpenCode-specific I/O the outcome declares.
 
 // Routing pseudo-model entries (parsed in logic.ts `parseRouteEntries`): they are
-// not runnable models - each is a resting point the plugin routes away from at
-// every prompt and restores at idle. Entries are distinct; their pools are
-// kept disjoint so a review turn never lands on a model the default entry can
-// pick.
+// not runnable models - selecting one arms routing, and the turn rests on the
+// real pick afterwards. Entries are distinct; their pools are kept disjoint so
+// a review turn never lands on a model the default entry can pick.
 
 // ---------------------------------------------------------------------------
 // Approvals: jev vets permission prompts with three scored questions
@@ -2548,6 +2559,7 @@ export default Plugin.define({
     // same-provider pick without a `switchModel` row. Host-free, process-local:
     // a reload stands down rather than replaying a stale pick.
     const routePickCache = new Map<string, { providerID: string; modelID: string; variant?: string }>()
+    const variantDriftNoticed = new Set<string>()
     // Set when the host accepts the resolve hook. Same-provider picks skip
     // switchModel only on hosts that can apply them without a session change.
     let resolveHookActive = false
@@ -3242,6 +3254,7 @@ export default Plugin.define({
                           : await (ctx as any).storage.get(`effort-pin/${sessionID}`)
                     } catch {}
                     const onPick = pinOwnPick(currentRef, pin)
+                    const armed = !!atEntry || onPick
                     const entry =
                       atEntry ??
                       (onPick ? (pseudoEntryOfRef(routeEntries, pin?.entry ?? pin?.from) ?? undefined) : undefined)
@@ -3253,15 +3266,13 @@ export default Plugin.define({
                     const resolvedMode = effectiveEffortMode(effortMode, profile ?? null)
                     const refText = (ref: any): string =>
                       `${ref?.providerID}/${ref?.modelID ?? ref?.id}${ref?.variant && ref.variant !== "default" ? `#${ref.variant}` : ""}`
-                    // The pin survives a reload, the process-local cache does
-                    // not. A same-provider pick whose pin names the selection
-                    // still counts as routed even with an empty cache.
-                    const cached = routePickCache.get(sessionID)
-                    const serving = atEntry
-                      ? cached
-                      : cached ?? (onPick && refText(pin?.to) !== refText(currentRef) ? pin.to : undefined)
-                    const routed = serving ? refText(serving) : undefined
-                    const routing = entry || onPick
+                    // The cache is process-local: it only says what served a
+                    // routed turn while the session is still on that entry or
+                    // pick. A manual pick or a newly selected entry invalidates
+                    // it before the next prompt gets around to clearing it.
+                    const cached = armed ? routePickCache.get(sessionID) : undefined
+                    const routed = cached ? refText(cached) : undefined
+                    const routing = armed
                       ? effortRoutingEnabled(resolvedMode, true)
                         ? "model + effort"
                         : "model"
@@ -3825,6 +3836,17 @@ export default Plugin.define({
               : (await (ctx as any).storage.get(`effort-pin/${String(event.sessionID)}`))
           } catch {}
           const onPinnedPick = !atAutoEntry && pinOwnPick(currentRef, pin)
+          if (
+            !atAutoEntry &&
+            !onPinnedPick &&
+            pinVariantDrift(currentRef, pin) &&
+            !variantDriftNoticed.has(String(event.sessionID))
+          ) {
+            variantDriftNoticed.add(String(event.sessionID))
+            console.log(
+              `[jev] route: the live selection dropped the pin's variant - routing stands down until an entry is selected`,
+            )
+          }
           const pinnedEntry = !atAutoEntry
             ? (pseudoEntryOfRef(routeEntries, pin?.entry ?? pin?.from) ?? undefined)
             : undefined
@@ -3833,8 +3855,11 @@ export default Plugin.define({
           const resolvedEffortMode = effectiveEffortMode(effortMode, agentProfile)
           if (!engaged) {
             // A manual pick invalidates the last routed pick even when
-            // `always` still routes that hand-picked model's effort.
+            // `always` still routes that hand-picked model's effort. Clear the
+            // UI view here: the stand-down branch below is never reached for
+            // the usual `pair` manual pick.
             routePickCache.delete(String(event.sessionID))
+            emitRoute(String(event.sessionID))
             if (resolvedEffortMode !== "always") return
           }
           // Entries pair model and effort by default; `"always"` also routes
@@ -4227,14 +4252,17 @@ export default Plugin.define({
             // keep passing while the cached pick differs from it.
             const viaResolve =
               resolveHookActive &&
+              engaged &&
               outcome.switchTo.providerID === currentRef.providerID &&
               !pseudoEntryOfRef(routeEntries, currentRef)
             let applied = false
             if (viaResolve) {
               applied = true
+              // Keep the earlier switch row's `from`: no native row is added
+              // here, and `pinMatches` compares both ends against that row.
               outcome.recordPin = {
                 to: toRef(currentRef),
-                from: toRef(currentRef),
+                from: pin?.from ?? toRef(currentRef),
                 ...(entry ? { entry: { providerID: entry.providerID, modelID: entry.modelID } } : {}),
               }
             } else {
@@ -4278,6 +4306,7 @@ export default Plugin.define({
                   )
                 }
               }
+              if (!applied) outcome.switchTo = undefined
             }
             if (applied && outcome.recordPin) {
               try {
@@ -6519,7 +6548,7 @@ export default Plugin.define({
               compactionInflight.delete(sessionID)
             }
           }
-          // Same consumer contract as the resting reset and the done-check:
+          // Same consumer contract as the done-check:
           // one stream per feature, re-attached with backoff, so a stream
           // killed by a restart cannot take idle compaction down for the rest
           // of the process lifetime (it used to log "subscription ended" and

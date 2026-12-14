@@ -1292,25 +1292,34 @@ export function costMultiplierFactor(multipliers: unknown, at: Date = new Date()
     })
   }
   const ops = ["equals", "in", "gt", "gte", "lt", "lte"]
-  const clockShape = /^\d{2}:\d{2}$/
-  const compare = (value: unknown, condition: any, clockValue = false): boolean => {
-    if (!condition || typeof condition !== "object") return false
+  const clockShape = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+  const dateShape = /^\d{4}-\d{2}-\d{2}$/
+  const compare = (
+    value: unknown,
+    condition: any,
+    kind?: "days" | "clock" | "date",
+  ): boolean => {
+    if (!condition || typeof condition !== "object" || Array.isArray(condition)) return false
+    if (Object.keys(condition).some((key) => !ops.includes(key))) return false
     const present = ops.filter((op) => condition[op] !== undefined)
     if (present.length === 0) return false
+    const valid = (candidate: unknown): boolean => {
+      if (typeof candidate !== "string") return false
+      if (kind === "clock") return clockShape.test(candidate)
+      if (kind === "date") return dateShape.test(candidate)
+      if (kind === "days") return (MODELS_DEV_DAYS as readonly string[]).includes(candidate)
+      return true
+    }
+    if (typeof value !== "string" || !valid(value)) return false
     // Every operator on one condition must hold: `{ gte, lt }` is a window,
-    // not two independent ways to match. Malformed clock refs fail closed.
+    // not two independent ways to match. Unknown keys and malformed refs
+    // reject the rule rather than quietly comparing strings.
     return present.every((op) => {
       const ref = condition[op]
       if (op === "in") {
-        return (
-          Array.isArray(ref) &&
-          typeof value === "string" &&
-          ref.every((item) => typeof item === "string" && (!clockValue || clockShape.test(item))) &&
-          ref.includes(value)
-        )
+        return Array.isArray(ref) && ref.length > 0 && ref.every(valid) && ref.includes(value)
       }
-      if (typeof value !== "string" || typeof ref !== "string") return false
-      if (clockValue && (!clockShape.test(value) || !clockShape.test(ref))) return false
+      if (!valid(ref)) return false
       if (op === "equals") return value === ref
       if (op === "gt") return value > ref
       if (op === "gte") return value >= ref
@@ -1323,9 +1332,9 @@ export function costMultiplierFactor(multipliers: unknown, at: Date = new Date()
     if (!when || typeof when !== "object" || Array.isArray(when)) return false
     // Leaf conditions at a node AND with each other and with every boolean
     // child: a weekday rule wrapping hour windows in `any` still binds the day.
-    if (when.utc_days !== undefined && !compare(day, when.utc_days)) return false
-    if (when.utc_hours !== undefined && !compare(clock, when.utc_hours, true)) return false
-    if (when.date !== undefined && !compare(date, when.date)) return false
+    if (when.utc_days !== undefined && !compare(day, when.utc_days, "days")) return false
+    if (when.utc_hours !== undefined && !compare(clock, when.utc_hours, "clock")) return false
+    if (when.date !== undefined && !compare(date, when.date, "date")) return false
     if (when.all !== undefined && !when.all.every(matches)) return false
     if (when.any !== undefined && !when.any.some(matches)) return false
     if (when.not !== undefined && matches(when.not)) return false
@@ -2432,7 +2441,7 @@ export interface PinRecord {
   from: any
   /** The pseudo-entry this routing pin belongs to. `from` is the model the
    * pick replaced and can be a real model (pre-judge emergency move), so the
-   * idle reset reads the entry here first. */
+   * next prompt and /jev-status read the entry here first. */
   entry?: { providerID: string; modelID: string }
 }
 
@@ -2448,14 +2457,13 @@ const refKeyAny = (ref: any): string =>
   refKey({ providerID: ref?.providerID, id: ref?.id ?? ref?.modelID, variant: ref?.variant })
 
 /** True when a session's current selection IS the pick its pin records: the
- * only state the idle resting reset may pull back to the resting point.
- * Compared against the pin's target alone - the transcript's `from` drifts on
- * legitimate plugin switches (the wake-path exit records its own pin), and a
- * missing or foreign `from` must not strand a routed session off its entry
- * with routing disengaged. A manual pick differs in `to`, so it still stands
- * down. The one intent this cannot see is a deliberate re-pick of the very
- * model the pin names: the selection does not change, so the host records no
- * switch to stand down on, and the next idle pulls back to the resting point. */
+ * state that keeps routing engaged after a turn. Compared against the pin's
+ * target alone - the transcript's `from` drifts on legitimate plugin switches
+ * (the wake-path exit records its own pin), and a missing or foreign `from`
+ * must not strand a routed session off its entry with routing disengaged. A
+ * manual pick differs in `to`, so it still stands down. The one intent this
+ * cannot see is a deliberate re-pick of the very model the pin names: the
+ * selection does not change, so the host records no switch to stand down on. */
 export function pinOwnPick(current: any, pin: PinRecord | undefined | null): boolean {
   if (!current || !pin?.to) return false
   return refKeyAny(current) === refKeyAny(pin.to)
@@ -2464,9 +2472,9 @@ export function pinOwnPick(current: any, pin: PinRecord | undefined | null): boo
 /** True when the live selection is the pin's own MODEL but not its variant:
  * the shape a silent strand hides behind (a host that drops the variant a pin
  * recorded, pins surviving restarts), as opposed to a plain manual model pick,
- * which differs in model and stands down without a word. The reset logs this
- * one so the case stays visible - a deliberate manual variant pick reads the
- * same line and says plainly which side of the line it fell on. */
+ * which differs in model and stands down without a word. The prompt hook logs
+ * this once per session so the case stays visible - a deliberate manual variant
+ * pick reads the same line and says plainly which side of the line it fell on. */
 export function pinVariantDrift(current: any, pin: PinRecord | undefined | null): boolean {
   if (!current || !pin?.to) return false
   if (refKeyAny(current) === refKeyAny(pin.to)) return false
@@ -2477,10 +2485,10 @@ export function pinVariantDrift(current: any, pin: PinRecord | undefined | null)
 }
 
 /** The pin every plugin switch that LEAVES an auto entry records: where the
- * session now sits (`to`), the entry it left (`from`), and which entry the
- * resting reset restores (`entry`). Shared by the pre-judge fail-safe and the
- * wake-path exit so the two shapes cannot drift - a switch that leaves no pin
- * of its own makes the next reset skip on a mismatched target. */
+ * session now sits (`to`), the entry it left (`from`), and which entry armed
+ * the pick (`entry`). Shared by the pre-judge fail-safe and the wake-path exit
+ * so the two shapes cannot drift - a switch that leaves no pin of its own
+ * loses its provenance. */
 export function entryExitPin(
   entry: { providerID: string; modelID: string },
   to: { providerID?: string; id?: string; modelID?: string; variant?: string },
@@ -2498,8 +2506,8 @@ export function entryExitPin(
 // turn must not execute there (judge failure, no usable candidates, no
 // configured fallback, or a synthetic wake that bypasses the prompt hook):
 // the most recent REAL model the session itself ran. First the pin's
-// parked-from ref (the model the previous judged turn landed on before the
-// resting reset), else the newest real model-switched row of the
+// parked-from ref (the model the previous judged turn landed on), else the
+// newest real model-switched row of the
 // transcript. Both are history, not intent, so neither needs a fresh
 // availability check - the model ran on this session seconds ago. Pure
 // over rows + pin; refs accept either spelling (pins store "id" like

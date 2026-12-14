@@ -992,6 +992,13 @@ describe("pool size and cost helpers", () => {
     expect(costMultiplierFactor([{ when: { utc_hours: { gte: "9:00" } }, factor: 2 }], at)).toBe(1)
     // Literal UTC dates are decidable, unlike a named holiday rule.
     expect(costMultiplierFactor([{ when: { date: { equals: "2026-12-09" } }, factor: 2 }], at)).toBe(2)
+    // Unknown operators and malformed refs reject the rule instead of being
+    // silently ignored or compared as loose strings.
+    expect(costMultiplierFactor([{ when: { utc_hours: { gte: "20:00", unsupported: 1 } }, factor: 2 }], at)).toBe(1)
+    expect(costMultiplierFactor([{ when: { utc_hours: { gte: "25:00" } }, factor: 2 }], at)).toBe(1)
+    expect(costMultiplierFactor([{ when: { utc_hours: { gte: "12:60" } }, factor: 2 }], at)).toBe(1)
+    expect(costMultiplierFactor([{ when: { date: { equals: "12-09-2026" } }, factor: 2 }], at)).toBe(1)
+    expect(costMultiplierFactor([{ when: { utc_days: { in: ["monday"] } }, factor: 2 }], at)).toBe(1)
   })
 
   test("a v2 provider shard yields only models with multipliers", () => {
