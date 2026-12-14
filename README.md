@@ -135,6 +135,7 @@ Screening, scrubbing, the judgment tools (including `jev_find`), approvals, comp
 | `agents` | `{ "build": {}, "plan": {}, "explore": {} }`; extra keys become agent profiles | [Model routing](docs/routing.md#agent-profiles) |
 | `auto` | deprecated alias for `routes` | [Model routing](docs/routing.md) |
 | `effort` | `{ "mode": "pair" }` | [Model routing](docs/routing.md) |
+| `cacheTtlMs` | `300000` (5 min), `0` disables | [Prompt-cache stickiness](docs/routing.md#prompt-cache-stickiness) |
 | `doneCheck` | off | [Done-check](docs/done-check.md) |
 | `find` | on | [Semantic search](docs/find.md) |
 | `autoAnswers` | on | [Auto-answer questions](docs/question-auto-answer.md) |

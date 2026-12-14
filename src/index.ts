@@ -95,8 +95,10 @@ import {
   candidateKey,
   chainPermissionEffect,
   classifyJevFailure,
+  cacheAlive,
   clampThreshold,
   contextRows,
+  CACHE_TTL_MS_DEFAULT,
   DECISION_CATALOG_URL,
   deploymentFingerprint,
   fromHostDecisionAnswers,
@@ -219,6 +221,11 @@ import {
   type RouteEntryKind,
   type ModelFacts,
   parseCacheRatio,
+  parseCacheTtl,
+  providerCacheTtlMs,
+  parseCacheTtlOption,
+  servedModelRef,
+  warmingMsOf,
   parseLeaderboard,
   parseLeaderboardPages,
   parseModelBenchmarks,
@@ -730,6 +737,9 @@ let OPTIONS_GO_PLAN: GoPlan = "go"
 /** The `poolProvider` option: restricts the pool to one host provider's
  * catalog; undefined keeps every enabled provider. */
 let OPTIONS_POOL_PROVIDER: string | undefined = undefined
+/** Fallback prompt-cache lifetime when the session model declares none. 0
+ * disables the model stickiness gate. A model's own settings.cache.ttl wins. */
+let OPTIONS_CACHE_TTL_MS: number = CACHE_TTL_MS_DEFAULT
 /** Provider-local model identities from the benchmark catalog, keyed by
  * `providerID/modelID`. Feeds `canonicalID` for providers whose host entries
  * do not carry it (all models.dev providers). */
@@ -2351,6 +2361,13 @@ export default Plugin.define({
       OPTIONS_GO_PLAN = goPlanOption
       console.log(`[jev] goPlan: ${goPlanOption} (from plugin options)`)
     }
+    const cacheTtlOption = parseCacheTtlOption((o as any).cacheTtlMs)
+    OPTIONS_CACHE_TTL_MS = cacheTtlOption.ms
+    if (cacheTtlOption.warning) console.log(`[jev] cacheTtlMs: ${cacheTtlOption.warning}`)
+    else if ((o as any).cacheTtlMs !== undefined)
+      console.log(
+        `[jev] cacheTtlMs: ${OPTIONS_CACHE_TTL_MS}ms (fallback; model settings.cache.ttl > provider default > fallback)`,
+      )
 
     // -- init: resolve + check the deployment once per process ---------------
     // resolveDeploymentEndpoint fills the endpoint (baked Console route or
@@ -3104,6 +3121,13 @@ export default Plugin.define({
           : "off",
       })
       rows.push({ name: "effort.mode", state: `${effortMode} · min ${effortMinConfidence.toFixed(2)}` })
+      rows.push({
+        name: "cacheTtlMs",
+        state:
+          OPTIONS_CACHE_TTL_MS > 0
+            ? `on · fallback ${OPTIONS_CACHE_TTL_MS}ms (model settings.cache.ttl > provider default > fallback)`
+            : "off (stickiness disabled)",
+      })
       for (const entry of allRouteEntries) {
         if (!entry.enable) {
           rows.push({ name: entry.modelID, state: `off · "routes.${entry.key}" disabled` })
@@ -4073,6 +4097,27 @@ export default Plugin.define({
             }
           }
 
+          // Prompt-cache stickiness. Follow the model that actually served
+          // the last turn: a same-provider pick is applied per request without
+          // changing the session selection, so checking the selection's cache
+          // would hold the pick against a different model's cache and a hold
+          // would revert the request to the selection. A turn starting on an
+          // entry has no owned pick, so it is always cold (selecting Auto
+          // still routes once).
+          const cachedPick = routePickCache.get(String(event.sessionID))
+          const servedRef = servedModelRef(currentRef, cachedPick, onPinnedPick)
+          let cacheWarm = false
+          if (!atAutoEntry && OPTIONS_CACHE_TTL_MS > 0) {
+            try {
+              const settings = (await modelInfo(servedRef.providerID, servedRef.modelID))?.settings
+              const declared = parseCacheTtl(settings?.cache?.ttl)
+              // Model setting > compiled provider default > cacheTtlMs option.
+              const ttlMs = declared ?? providerCacheTtlMs(servedRef.providerID) ?? OPTIONS_CACHE_TTL_MS
+              const warmingMs = warmingMsOf(settings?.cache?.warming)
+              cacheWarm = cacheAlive(rows, servedRef, ttlMs, warmingMs)
+            } catch {}
+          }
+
           const poolSlotOf = new Map<string, PickSlot>()
           for (const candidate of usableCandidates) {
             if (candidate.poolSlot) poolSlotOf.set(candidateKey(candidate), candidate.poolSlot)
@@ -4087,7 +4132,12 @@ export default Plugin.define({
             },
             {
               prompt: text,
-              current: currentRef,
+              current: servedRef,
+              // Pin provenance stays the session selection: a switch-model
+              // pin replaces the selection, and pinMatches reads the
+              // transcript row's `previous`, which names it - even when the
+              // served model (a same-provider cached pick) differs.
+              pinFrom: currentRef,
               levelsFor,
               lastSwitch: last ?? null,
               pin: pin ?? null,
@@ -4143,6 +4193,7 @@ export default Plugin.define({
                 }
               },
               scrub: (t: string) => redactText(t).text,
+              cacheWarm,
               // cachedJudge resolves to { reply, cached }: unwrap the reply.
               judge: async (questions: any, state: any, signal: any) =>
                 (await cachedJudge(questions, state, signal, event.sessionID)).reply,
@@ -4348,9 +4399,11 @@ export default Plugin.define({
 
           // Cache the turn's real placement for `experimental.model.resolve`.
           // A manual pick ("stand") or a no-op ("off") must not be recorded as
-          // ours: the hook checks pin ownership before applying anything.
+          // ours: the hook checks pin ownership before applying anything. A
+          // hold or a kept pick falls back to the served model, not the
+          // session selection, so a frozen same-provider pick is not reverted.
           if (engaged && outcome && ["pair", "model", "effort"].includes(outcome.mode)) {
-            const applied: any = outcome.switchTo ?? currentRef
+            const applied: any = outcome.switchTo ?? servedRef
             if (applied?.providerID && applied?.modelID && !pseudoEntryOfRef(routeEntries, applied)) {
               const cacheKey = String(event.sessionID)
               if (routePickCache.size > 1000) routePickCache.clear()

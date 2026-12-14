@@ -7,6 +7,14 @@ import { describe, expect, test } from "bun:test"
 import {
   AUTO_MODEL,
   AUTO_PROVIDER,
+  CACHE_TTL_MS_DEFAULT,
+  cacheAlive,
+  lastCacheTouch,
+  parseCacheTtl,
+  parseCacheTtlOption,
+  providerCacheTtlMs,
+  servedModelRef,
+  warmingMsOf,
   AUTO_REVIEW_MODEL,
   buildModelOptions,
   DEFAULT_POOL_SPLITS,
@@ -1017,5 +1025,256 @@ describe("effortRoutingEnabled", () => {
   test("off opts every turn out", () => {
     expect(effortRoutingEnabled("off", true)).toBe(false)
     expect(effortRoutingEnabled("off", false)).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Prompt-cache stickiness: the model's declared TTL (or the plugin fallback)
+// holds a model switch while the cache is still expected to be alive.
+// ---------------------------------------------------------------------------
+
+describe("parseCacheTtl", () => {
+  test("models.dev duration strings become milliseconds", () => {
+    expect(parseCacheTtl("5m")).toBe(300_000)
+    expect(parseCacheTtl("1h")).toBe(3_600_000)
+    expect(parseCacheTtl("24h")).toBe(86_400_000)
+    expect(parseCacheTtl("1500ms")).toBe(1_500)
+    expect(parseCacheTtl("2 s")).toBe(2_000)
+  })
+
+  test("numbers are milliseconds; junk and negatives fail closed", () => {
+    expect(parseCacheTtl(0)).toBe(0)
+    expect(parseCacheTtl(800)).toBe(800)
+    for (const raw of [undefined, null, true, "x", "5", "5w", "-5m", Number.NaN, -1])
+      expect(parseCacheTtl(raw)).toBeUndefined()
+  })
+})
+
+describe("parseCacheTtlOption", () => {
+  test("absent keeps the five-minute default, zero disables", () => {
+    expect(parseCacheTtlOption(undefined).ms).toBe(CACHE_TTL_MS_DEFAULT)
+    expect(parseCacheTtlOption(0).ms).toBe(0)
+    expect(parseCacheTtlOption("1h").ms).toBe(3_600_000)
+  })
+
+  test("malformed keeps the default and warns", () => {
+    const parsed = parseCacheTtlOption("soon")
+    expect(parsed.ms).toBe(CACHE_TTL_MS_DEFAULT)
+    expect(parsed.warning).toContain("not a duration")
+  })
+})
+
+describe("providerCacheTtlMs", () => {
+  test("compiled defaults come from provider documentation", () => {
+    expect(providerCacheTtlMs("openai")).toBe(1_800_000)
+    expect(providerCacheTtlMs("anthropic")).toBe(300_000)
+  })
+
+  test("providers without a published default fall through to the option", () => {
+    for (const id of ["google", "deepseek", "munito", "mistral", "opencode", "opencode-go", ""])
+      expect(providerCacheTtlMs(id)).toBeUndefined()
+  })
+})
+
+describe("lastCacheTouch / cacheAlive", () => {
+  const current = { providerID: "acme", modelID: "base" }
+
+  test("reads the newest cache-touching assistant turn on the current model", () => {
+    const rows = [
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 1_000 },
+        content: [{ type: "step-finish", tokens: { cache: { read: 0, write: 900 } } }],
+      },
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 9_000 },
+        content: [{ type: "step-finish", tokens: { cache: { read: 120, write: 0 } } }],
+      },
+    ]
+    expect(lastCacheTouch(rows, current)).toBe(9_000)
+    expect(cacheAlive(rows, current, 5_000, 0, 10_000)).toBe(true)
+    expect(cacheAlive(rows, current, 5_000, 0, 20_000)).toBe(false)
+  })
+
+  test("flat OpenCode 2.5.1 assistant rows carry model, time and tokens at top level", () => {
+    const rows = [
+      {
+        type: "assistant",
+        model: { providerID: "acme", id: "base" },
+        time: { created: 4_000 },
+        tokens: { cache: { read: 25, write: 0 }, input: 300 },
+      },
+    ]
+    expect(lastCacheTouch(rows, current)).toBe(4_000)
+    expect(cacheAlive(rows, current, 5_000, 0, 8_000)).toBe(true)
+  })
+
+  test("wrapped info rows and message-level token shapes work too", () => {
+    const rows = [
+      {
+        info: {
+          role: "assistant",
+          model: { providerID: "acme", id: "base" },
+          time: { created: 500 },
+          tokens: { cache: { read: 30, write: 0 } },
+        },
+      },
+    ]
+    expect(lastCacheTouch(rows, current)).toBe(500)
+  })
+
+  test("wrapped rows carry step-finish parts beside info", () => {
+    const rows = [
+      {
+        info: {
+          role: "assistant",
+          model: { providerID: "acme", id: "base" },
+          time: { created: 500 },
+        },
+        parts: [{ type: "step-finish", tokens: { cache: { read: 40, write: 0 } } }],
+      },
+    ]
+    expect(lastCacheTouch(rows, current)).toBe(500)
+  })
+
+  test("a multi-step row anchors at the newest cache-touching step's own time", () => {
+    const rows = [
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 1_000 },
+        content: [
+          { type: "step-finish", tokens: { cache: { write: 100 } } },
+          { type: "step-finish", time: { created: 4_000 }, tokens: { cache: { read: 30 } } },
+          { type: "step-finish", time: { created: 6_000 }, tokens: { cache: { read: 0, write: 0 } } },
+        ],
+      },
+    ]
+    // The 6,000 step touches nothing, so the 4,000 read is the anchor.
+    expect(lastCacheTouch(rows, current)).toBe(4_000)
+    // 4,000 ms after the 4,000 anchor: alive, though the row-creation
+    // anchor (1,000) would have expired under the same 5,000 ms TTL.
+    expect(cacheAlive(rows, current, 5_000, 0, 8_000)).toBe(true)
+  })
+
+  test("a different model, no cache usage, or a disabled TTL is cold", () => {
+    const rows = [
+      {
+        type: "assistant",
+        providerID: "zeta",
+        modelID: "flagship",
+        time: { created: 9_000 },
+        content: [{ type: "step-finish", tokens: { cache: { read: 100, write: 0 } } }],
+      },
+      { type: "assistant", providerID: "acme", modelID: "base", time: { created: 8_000 }, content: [] },
+    ]
+    expect(lastCacheTouch(rows, current)).toBeUndefined()
+    expect(cacheAlive(rows, current, 5_000, 0, 9_000)).toBe(false)
+    expect(cacheAlive([rows[1]!], current, 0, 0, 9_000)).toBe(false)
+  })
+
+  test("warming extends an existing entry up to its duration, but cannot create one", () => {
+    const touched = [
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 1_000 },
+        content: [{ type: "step-finish", tokens: { cache: { read: 10, write: 0 } } }],
+      },
+    ]
+    expect(cacheAlive(touched, current, 5_000, 1_800_000, 999_000)).toBe(true)
+    expect(cacheAlive(touched, current, 5_000, 1_800_000, 1_801_500)).toBe(false)
+    expect(cacheAlive([], current, 5_000, 1_800_000, 999_000)).toBe(false)
+  })
+})
+
+describe("warmingMsOf", () => {
+  test("off, boolean default and per-model duration", () => {
+    expect(warmingMsOf(undefined)).toBe(0)
+    expect(warmingMsOf(false)).toBe(0)
+    expect(warmingMsOf(true)).toBe(1_800_000)
+    expect(warmingMsOf({ duration: "1h" })).toBe(3_600_000)
+    expect(warmingMsOf({ interval: "auto" })).toBe(1_800_000)
+  })
+})
+
+describe("servedModelRef", () => {
+  const selection = { providerID: "acme", modelID: "base", variant: "default" }
+
+  test("a pinned same-provider pick is the served model", () => {
+    expect(servedModelRef(selection, { providerID: "acme", modelID: "fast", variant: "high" }, true)).toEqual({
+      providerID: "acme",
+      modelID: "fast",
+      variant: "high",
+    })
+    expect(servedModelRef(selection, { providerID: "acme", modelID: "fast" }, true)).toEqual({
+      providerID: "acme",
+      modelID: "fast",
+      variant: "default",
+    })
+  })
+
+  test("an entry start, a manual pick or a different provider falls back to the selection", () => {
+    expect(servedModelRef(selection, undefined, false)).toEqual(selection)
+    expect(servedModelRef(selection, { providerID: "acme", modelID: "fast" }, false)).toEqual(selection)
+    expect(servedModelRef(selection, { providerID: "zeta", modelID: "fast" }, true)).toEqual(selection)
+  })
+})
+
+describe("routeTurn cache stickiness", () => {
+  test("a warm model switch is held, even at high confidence", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.99 } } }),
+    })
+    expect(outcome.switchTo).toBeUndefined()
+    expect(outcome.recordPin).toBeUndefined()
+    expect(outcome.logs.some((l: string) => l.includes("held") && l.includes("cache still live"))).toBe(true)
+  })
+
+  test("a cold model switch proceeds under the normal bar", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      cacheWarm: false,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "zeta", modelID: "flagship", variant: "high" })
+  })
+
+  test("a same-model effort change is not held by cache warmth", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      cacheWarm: true,
+      judge: async () => ({ answers: { route: { choice: "acme/base#high", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "high" })
+  })
+
+  test("pin provenance records the session selection, not the served model", async () => {
+    // A same-provider cached pick is being served (resolve hook), so the
+    // session selection and the served model differ; a cross-provider pick
+    // replaces the selection, and the pin's `from` must match the row the
+    // host will record for it.
+    const outcome = await turn(PAIR_CONFIG, {
+      current: { providerID: "acme", modelID: "fast", variant: "high" },
+      pinFrom: CURRENT,
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.9 } } }),
+    })
+    expect(outcome.switchTo).toEqual({ providerID: "zeta", modelID: "flagship", variant: "high" })
+    expect(outcome.recordPin.from).toEqual({ providerID: "acme", id: "base", variant: "default" })
+    expect(outcome.recordPin.to).toEqual({ providerID: "zeta", id: "flagship", variant: "high" })
+  })
+
+  test("without pinFrom the pin still names the served model", async () => {
+    const outcome = await turn(PAIR_CONFIG, {
+      current: { providerID: "acme", modelID: "fast", variant: "high" },
+      judge: async () => ({ answers: { route: { choice: "zeta/flagship#high", confidence: 0.9 } } }),
+    })
+    expect(outcome.recordPin.from).toEqual({ providerID: "acme", id: "fast", variant: "high" })
   })
 })

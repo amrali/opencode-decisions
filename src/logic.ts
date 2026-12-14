@@ -2799,6 +2799,172 @@ export const ROUTE_REVIEW_MODEL_INSTRUCTIONS =
 // performing I/O keeps the whole lattice testable without a plugin host.
 // ---------------------------------------------------------------------------
 
+// Prompt-cache stickiness. OpenCode exposes a model's declared TTL at
+// `settings.cache.ttl` (models.dev duration format); the plugin option is the
+// fallback for models that declare none. A cache read/write on the last turn
+// is the timer anchor: providers measure the lifetime from the start of the
+// request that touched the entry, so it is an anchor, not a hit predictor.
+export const CACHE_TTL_MS_DEFAULT = 300_000
+
+/** Provider cache-lifetime defaults compiled from provider documentation
+ * (no catalog publishes defaults; models.dev v2, OpenRouter and LiteLLM
+ * carry capability or pricing data only). Re-checked 2026-12-14:
+ * OpenAI prompt-caching guide (developers.openai.com/api/docs/guides/
+ * prompt-caching): GPT-5.6+ default minimum lifetime 30m, older models
+ * 5-10m in-memory; 30m errs on the safe side for both.
+ * Anthropic prompt-caching (platform.claude.com/docs/en/build-with-claude/
+ * prompt-caching): 5m default, refreshed on every hit.
+ * Consulted only when the model declares no `settings.cache.ttl`; the
+ * `cacheTtlMs` option covers providers not listed here. */
+export const PROVIDER_CACHE_TTL_MS: Record<string, number> = {
+  openai: 1_800_000,
+  anthropic: 300_000,
+}
+
+/** Provider default for `providerID`, or undefined when the provider has no
+ * compiled default and the `cacheTtlMs` option applies. */
+export function providerCacheTtlMs(providerID: string): number | undefined {
+  return PROVIDER_CACHE_TTL_MS[providerID]
+}
+// OpenCode's warming config keeps a session warm for 30 min after its last
+// active request unless a model overrides the duration.
+const WARMING_MS_DEFAULT = 30 * 60_000
+
+/** Parse a models.dev duration ("5m", "1h", "24h") or a number of ms. */
+export function parseCacheTtl(raw: unknown): number | undefined {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined
+  if (typeof raw !== "string") return undefined
+  const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i.exec(raw.trim())
+  if (!match) return undefined
+  const amount = Number(match[1])
+  const unit = match[2]!.toLowerCase()
+  const factor =
+    unit === "ms" ? 1 : unit === "s" ? 1_000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : 86_400_000
+  const ms = amount * factor
+  return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms) : undefined
+}
+
+/** `cacheTtlMs` plugin option. 0 disables stickiness; malformed keeps default. */
+export function parseCacheTtlOption(raw: unknown): { ms: number; warning?: string } {
+  if (raw === undefined || raw === null) return { ms: CACHE_TTL_MS_DEFAULT }
+  const parsed = parseCacheTtl(raw)
+  if (parsed === undefined) {
+    return {
+      ms: CACHE_TTL_MS_DEFAULT,
+      warning: `${JSON.stringify(raw)} is not a duration or a millisecond count - keeping ${CACHE_TTL_MS_DEFAULT}`,
+    }
+  }
+  return { ms: parsed }
+}
+
+/** Warming's configured lifetime in ms, or 0 when warming is off. A model's
+ * `settings.cache.warming` is a boolean (host default 30 min) or an object
+ * with its own `duration`; a malformed duration keeps the host default. */
+export function warmingMsOf(raw: unknown): number {
+  if (raw === true) return WARMING_MS_DEFAULT
+  if (raw && typeof raw === "object") {
+    return parseCacheTtl((raw as any).duration) ?? WARMING_MS_DEFAULT
+  }
+  return 0
+}
+
+/** The model that actually served the previous turn. A same-provider pick is
+ * applied per request without changing the session selection, so the cached
+ * pick (not the selection) is what built the prompt cache. A manual pick or an
+ * entry start has no owned cached pick and falls back to the selection. */
+export function servedModelRef(
+  current: { providerID: string; modelID: string; variant: string },
+  cachedPick: { providerID: string; modelID: string; variant?: string } | undefined,
+  onPinnedPick: boolean,
+): { providerID: string; modelID: string; variant: string } {
+  if (onPinnedPick && cachedPick && cachedPick.providerID === current.providerID) {
+    return {
+      providerID: cachedPick.providerID,
+      modelID: cachedPick.modelID,
+      variant: cachedPick.variant ?? "default",
+    }
+  }
+  return current
+}
+
+/** Newest request start on `current` that actually wrote or read cache.
+ * Rows come in flat and wrapped `{ info, parts }` shapes; parts, model,
+ * time and tokens are read from both. A multi-step row touches the cache
+ * on its own requests, so the anchor is the newest cache-touching step's
+ * own timestamp when the host exposes one, else the row's creation time. */
+export function lastCacheTouch(
+  rows: ReadonlyArray<any>,
+  current: { providerID: string; modelID: string },
+): number | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row: any = rows[i]
+    const message: any = row?.info ?? row
+    if (messageKind(message) !== "assistant") continue
+    const ref =
+      message?.model ??
+      message?.info?.model ??
+      row?.model ?? {
+        providerID: message?.providerID ?? message?.info?.providerID ?? row?.providerID,
+        id: message?.modelID ?? message?.info?.modelID ?? row?.modelID,
+      }
+    if (
+      String(ref?.providerID ?? "") !== current.providerID ||
+      String(ref?.id ?? ref?.modelID ?? "") !== current.modelID
+    )
+      continue
+    // Wrapped rows carry the step-finish parts beside `info`; read both, but
+    // not twice when the row is flat (row === message).
+    const partSources = row !== message ? [row?.content, row?.parts, message?.content, message?.parts] : [message?.content, message?.parts]
+    const parts: any[] = partSources.filter(Array.isArray).flat()
+    let touched = 0
+    let stepAnchor: number | undefined
+    for (const part of parts) {
+      if (part?.type !== "step-finish") continue
+      const cache = part?.tokens?.cache
+      if (!cache || typeof cache !== "object") continue
+      const hit = Number(cache.read ?? 0) + Number(cache.write ?? 0)
+      if (!Number.isFinite(hit) || hit <= 0) continue
+      touched += hit
+      // The step's own request start beats the row's creation time: the
+      // provider measures the lifetime from the request that touched it.
+      const stepTime = part?.time ?? part?.info?.time
+      const stepStart = Number(stepTime?.created ?? stepTime?.start)
+      if (Number.isFinite(stepStart) && stepStart > 0 && (stepAnchor ?? 0) < stepStart)
+        stepAnchor = stepStart
+    }
+    if (touched <= 0) {
+      const cache = message?.tokens?.cache ?? message?.info?.tokens?.cache ?? row?.tokens?.cache
+      if (cache && typeof cache === "object")
+        touched = Number(cache.read ?? 0) + Number(cache.write ?? 0)
+    }
+    if (!Number.isFinite(touched) || touched <= 0) continue
+    const time = message?.time ?? message?.info?.time ?? row?.time
+    const anchor = stepAnchor ?? Number(time?.created ?? time?.start ?? time?.completed)
+    if (Number.isFinite(anchor) && anchor > 0) return anchor
+  }
+  return undefined
+}
+
+/** True while the current model's prompt cache is expected to be alive.
+ * Warming keepalives refresh an existing entry up to their configured
+ * duration after the last active request, but they cannot create one: a
+ * session with no cache touch is still cold. OpenCode discards warming
+ * responses and adds no history rows, so the anchor only ever moves on an
+ * active turn. `warmingMs` is 0 when off. */
+export function cacheAlive(
+  rows: ReadonlyArray<any>,
+  current: { providerID: string; modelID: string },
+  ttlMs: number,
+  warmingMs: number = 0,
+  now: number = Date.now(),
+): boolean {
+  if (ttlMs <= 0) return false
+  const anchor = lastCacheTouch(rows, current)
+  if (anchor === undefined) return false
+  const lifetime = warmingMs > 0 ? Math.max(ttlMs, warmingMs) : ttlMs
+  return now - anchor < lifetime
+}
+
 export interface RouteConfig {
   /** Auto effort is on (legacy single-feature flow when model is off). */
   effort: boolean
@@ -2812,6 +2978,14 @@ export interface RouteConfig {
 export interface RouteInput {
   prompt: string
   current: { providerID: string; modelID: string; variant: string }
+  /**
+   * The session's selection as pin provenance. `current` may be the served
+   * model (a same-provider cached pick applied per request by the resolve
+   * hook), but a switch-model pin replaces the selection, and `pinMatches`
+   * compares the pin's `from` against the transcript row's `previous`, which
+   * names the selection. Undefined keeps `current`.
+   */
+  pinFrom?: { providerID: string; modelID: string; variant: string }
   levelsFor: (providerID: string, modelID: string) => Promise<string[]>
   lastSwitch?: { to: any; from: any } | null
   pin?: PinRecord | undefined | null
@@ -2842,6 +3016,10 @@ export interface RouteInput {
   facts?: (providerID: string, modelID: string) => ModelFacts | undefined
   /** Deterministic scrub applied to prompt + question state text. */
   scrub?: (text: string) => string
+  /** The current model's prompt cache is still live, so a model switch is
+   * held. Same-model effort changes are unaffected. The hook passes false for
+   * a turn starting on an entry (no prior pick to preserve). */
+  cacheWarm?: boolean
   judge: (questions: QuestionLike[], state: unknown, signal?: AbortSignal) => Promise<{ answers?: Record<string, any> }>
 }
 
@@ -2883,6 +3061,16 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     id: input.current.modelID,
     variant: normVariant(input.current.variant),
   }
+  // Pin provenance is the session selection (see RouteInput.pinFrom): a pin's
+  // `from` must match the model-switched row the host records, which names
+  // the selection even when the served model differs.
+  const pinFromRef = input.pinFrom
+    ? {
+        providerID: input.pinFrom.providerID,
+        id: input.pinFrom.modelID,
+        variant: normVariant(input.pinFrom.variant),
+      }
+    : currentRef
 
   if (!config.effort && !config.model) return { mode: "off", logs, errors }
 
@@ -3002,7 +3190,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       switchTo: normalizeRef({ providerID: base.providerID, modelID: base.modelID, ...(base.variant ? { variant: base.variant } : {}) }),
       recordPin: {
         to: toRef({ providerID: base.providerID, modelID: base.modelID, ...(base.variant ? { variant: base.variant } : {}) }),
-        from: currentRef,
+        from: pinFromRef,
       },
     }
   }
@@ -3108,20 +3296,26 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
   if ("error" in resolved) return failToBase(`[jev] route: ${resolved.error}`)
 
   const answer: any = reply.answers.route
+  const targetKey = modelKeyOfRef(toRef(resolved.target))
+  const targetVariant = normVariant(resolved.target.variant)
+  if (input.cacheWarm === true && targetKey !== currentKey) {
+    logs.push(
+      `[jev] route: ${labelOfRef(toRef(resolved.target))} held - ${labelOfRef(currentRef)} prompt cache still live`,
+    )
+    return finalize({})
+  }
   if (typeof answer.confidence === "number" && answer.confidence < config.modelMinConfidence) {
     logs.push(`[jev] route: ${resolved.target ? labelOfRef(toRef(resolved.target)) : "?"} uncertain (${fmtOf(answer.confidence)}) - keeping ${labelOfRef(currentRef)}`)
     return finalize({})
   }
 
-  const targetKey = modelKeyOfRef(toRef(resolved.target))
-  const targetVariant = normVariant(resolved.target.variant)
   if (targetKey === currentKey && targetVariant === currentRef.variant) {
     return finalize({}) // kept as-is, nothing to record
   }
   logs.push(`[jev] route: ${labelOfRef(currentRef)} → ${labelOfRef(toRef(resolved.target))} (jev pick, confidence ${fmtOf(answer.confidence)})`)
   return finalize({
     switchTo: resolved.target,
-    recordPin: { to: toRef(resolved.target), from: currentRef },
+    recordPin: { to: toRef(resolved.target), from: pinFromRef },
   })
 }
 
