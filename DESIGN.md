@@ -419,10 +419,28 @@ pin storage). Rationale worth remembering when extending it:
   fail-open degradation to the current chain. Also noted: measured
   lifetimes exceed documented defaults (Kimi 5m documented, 25-35m
   measured; Z.AI ~10-30m measured vs unpublished), so a measured-data
-  layer would contradict provider docs by design; a longer-term
-  alternative is an observed-hits estimator built on the cache read/write
-  tokens the plugin already reads per turn, which learns each lane's real
-  lifetime without external sources.
+  layer would contradict provider docs by design. Implemented instead
+  (2026-12-14): an observed-hits estimator. A cache read N ms after the
+  previous touch on the same lane proves the entry was alive N ms, so
+  `cacheTouchPoints` scans the transcript per turn (one scan feeds the
+  samples, the anchor and the liveness check) and `samplesFromTouches`
+  derives those gaps; the per-process `CACHE_HIT_OBSERVED` memo keeps each
+  lane's longest proven gap (stateless otherwise; the transcript is the
+  store, the memo survives host-side row trimming). The effective
+  lifetime is `effectiveCacheTtl`: the model's declared
+  `settings.cache.ttl` wins outright, then the compiled provider default
+  outranks the option whether or not the option is explicit, and the
+  measured gap extends the base up to the proof; an explicitly set
+  `cacheTtlMs` caps the measurement (user intent wins over evidence),
+  `cacheTtlMs: 0` still disables everything, and a lane with no measured
+  reads behaves exactly as before. Fail-closed guards: mixed timed and
+  untimed touching steps in one row break the sample chain (an unplaceable
+  touch must not inflate a gap), a gap above a 24 h plausibility ceiling is
+  dropped, non-finite inputs drop their source, and a future-dated anchor
+  (clock fault) makes the turn cold. Lower bound by construction: samples
+  only prove aliveness, so the estimator under-holds like the fallback
+  does, and one lucky long sample extends holds up to the proven gap,
+  which is the point.
 - **Same-provider resolve hook** (2026-12-12): OpenCode 2.2.7 added the
   experimental `session.hook("experimental.model.resolve", ...)`, which
   changes the model used for a request without changing the session's

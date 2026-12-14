@@ -223,6 +223,10 @@ import {
   parseCacheRatio,
   parseCacheTtl,
   providerCacheTtlMs,
+  cacheTouchPoints,
+  samplesFromTouches,
+  newestTouch,
+  effectiveCacheTtl,
   parseCacheTtlOption,
   servedModelRef,
   warmingMsOf,
@@ -740,6 +744,38 @@ let OPTIONS_POOL_PROVIDER: string | undefined = undefined
 /** Fallback prompt-cache lifetime when the session model declares none. 0
  * disables the model stickiness gate. A model's own settings.cache.ttl wins. */
 let OPTIONS_CACHE_TTL_MS: number = CACHE_TTL_MS_DEFAULT
+/** True when `cacheTtlMs` was set in the plugin options: the configured value
+ * then caps the observed-hits extension instead of being extended by it. */
+let OPTIONS_CACHE_TTL_EXPLICIT = false
+/** Longest measured still-alive gap per cache lane (`providerID/modelID`).
+ * The transcript supplies fresh samples every turn; this memo keeps the
+ * lane's maximum when the host trims old rows. Process-local, no storage. */
+const CACHE_HIT_OBSERVED = new Map<string, number>()
+const CACHE_HIT_LANE_CAP = 128
+
+/** Merge measured samples into the lane's maximum. */
+function observeCacheHits(
+  providerID: string,
+  modelID: string,
+  samples: ReadonlyArray<number>,
+): void {
+  const key = `${providerID}/${modelID}`
+  let max = CACHE_HIT_OBSERVED.get(key) ?? 0
+  for (const sample of samples) {
+    if (Number.isFinite(sample) && sample > max) max = Math.floor(sample)
+  }
+  if (max <= 0) return
+  if (!CACHE_HIT_OBSERVED.has(key) && CACHE_HIT_OBSERVED.size >= CACHE_HIT_LANE_CAP)
+    CACHE_HIT_OBSERVED.clear()
+  CACHE_HIT_OBSERVED.set(key, max)
+}
+
+/** The lane's measured lower bound on its cache lifetime, if any. */
+function observedCacheTtl(providerID: string, modelID: string): number | undefined {
+  const observed = CACHE_HIT_OBSERVED.get(`${providerID}/${modelID}`)
+  return observed && observed > 0 ? observed : undefined
+}
+
 /** Provider-local model identities from the benchmark catalog, keyed by
  * `providerID/modelID`. Feeds `canonicalID` for providers whose host entries
  * do not carry it (all models.dev providers). */
@@ -2363,8 +2399,15 @@ export default Plugin.define({
     }
     const cacheTtlOption = parseCacheTtlOption((o as any).cacheTtlMs)
     OPTIONS_CACHE_TTL_MS = cacheTtlOption.ms
+    // Explicit user intent: a successfully parsed, non-null option value. A
+    // malformed value keeps the default (with its warning) and must not cap
+    // the measured extension as if the user had chosen it.
+    OPTIONS_CACHE_TTL_EXPLICIT =
+      (o as any).cacheTtlMs !== undefined &&
+      (o as any).cacheTtlMs !== null &&
+      !cacheTtlOption.warning
     if (cacheTtlOption.warning) console.log(`[jev] cacheTtlMs: ${cacheTtlOption.warning}`)
-    else if ((o as any).cacheTtlMs !== undefined)
+    else if (OPTIONS_CACHE_TTL_EXPLICIT)
       console.log(
         `[jev] cacheTtlMs: ${OPTIONS_CACHE_TTL_MS}ms (fallback; model settings.cache.ttl > provider default > fallback)`,
       )
@@ -3128,6 +3171,14 @@ export default Plugin.define({
             ? `on · fallback ${OPTIONS_CACHE_TTL_MS}ms (model settings.cache.ttl > provider default > fallback)`
             : "off (stickiness disabled)",
       })
+      if (CACHE_HIT_OBSERVED.size > 0) {
+        let max = 0
+        for (const ms of CACHE_HIT_OBSERVED.values()) if (ms > max) max = ms
+        rows.push({
+          name: "cacheObserved",
+          state: `${CACHE_HIT_OBSERVED.size} lane(s) measured, longest proven ${max}ms`,
+        })
+      }
       for (const entry of allRouteEntries) {
         if (!entry.enable) {
           rows.push({ name: entry.modelID, state: `off · "routes.${entry.key}" disabled` })
@@ -4109,12 +4160,30 @@ export default Plugin.define({
           let cacheWarm = false
           if (!atAutoEntry && OPTIONS_CACHE_TTL_MS > 0) {
             try {
-              const settings = (await modelInfo(servedRef.providerID, servedRef.modelID))?.settings
-              const declared = parseCacheTtl(settings?.cache?.ttl)
-              // Model setting > compiled provider default > cacheTtlMs option.
-              const ttlMs = declared ?? providerCacheTtlMs(servedRef.providerID) ?? OPTIONS_CACHE_TTL_MS
-              const warmingMs = warmingMsOf(settings?.cache?.warming)
-              cacheWarm = cacheAlive(rows, servedRef, ttlMs, warmingMs)
+              // Measured hits: a cache read N ms after the previous touch
+              // proves the entry was alive N ms. The lane's longest proven
+              // gap extends the undeclared estimate; an explicitly set
+              // cacheTtlMs caps the extension instead of being extended.
+              const touches = cacheTouchPoints(rows, servedRef)
+              observeCacheHits(
+                servedRef.providerID,
+                servedRef.modelID,
+                samplesFromTouches(touches),
+              )
+              const anchor = newestTouch(touches)
+              if (anchor !== undefined) {
+                const settings = (await modelInfo(servedRef.providerID, servedRef.modelID))?.settings
+                const declared = parseCacheTtl(settings?.cache?.ttl)
+                const ttlMs = effectiveCacheTtl({
+                  declared,
+                  providerDefault: providerCacheTtlMs(servedRef.providerID),
+                  optionMs: OPTIONS_CACHE_TTL_MS,
+                  optionExplicit: OPTIONS_CACHE_TTL_EXPLICIT,
+                  observed: observedCacheTtl(servedRef.providerID, servedRef.modelID),
+                })
+                const warmingMs = warmingMsOf(settings?.cache?.warming)
+                cacheWarm = cacheAlive(rows, servedRef, ttlMs, warmingMs, Date.now(), anchor)
+              }
             } catch {}
           }
 

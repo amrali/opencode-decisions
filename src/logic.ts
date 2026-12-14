@@ -2887,17 +2887,34 @@ export function servedModelRef(
   return current
 }
 
-/** Newest request start on `current` that actually wrote or read cache.
+/** One cache touch: a request start that wrote or read cache tokens, plus
+ * the split. A read proves the entry was still alive at `at`. */
+export interface CacheTouch {
+  at: number
+  read: number
+  write: number
+  /** Chain-break marker: a touch that cannot be placed in time (a row
+   * mixing timed and untimed touching steps). Samples must not chain
+   * across it; it samples nothing. */
+  break?: boolean
+}
+
+/** Every cache touch on `current` across the transcript, oldest first.
  * Rows come in flat and wrapped `{ info, parts }` shapes; parts, model,
  * time and tokens are read from both. A multi-step row touches the cache
- * on its own requests, so the anchor is the newest cache-touching step's
- * own timestamp when the host exposes one, else the row's creation time. */
-export function lastCacheTouch(
+ * on its own requests: each touching step with its own timestamp is one
+ * touch point; touching steps (or row-level tokens) without a per-step
+ * time aggregate into one row-level point, emitted only when no touching
+ * step carries an explicit time, so a row-level time never outranks an
+ * explicit step time. A row mixing timed and untimed touching steps emits
+ * break markers (`break: true`) where the unplaceable touches sit; they
+ * reset the sample chain instead of inflating a gap. */
+export function cacheTouchPoints(
   rows: ReadonlyArray<any>,
   current: { providerID: string; modelID: string },
-): number | undefined {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const row: any = rows[i]
+): CacheTouch[] {
+  const out: CacheTouch[] = []
+  for (const row of rows) {
     const message: any = row?.info ?? row
     if (messageKind(message) !== "assistant") continue
     const ref =
@@ -2916,33 +2933,150 @@ export function lastCacheTouch(
     // not twice when the row is flat (row === message).
     const partSources = row !== message ? [row?.content, row?.parts, message?.content, message?.parts] : [message?.content, message?.parts]
     const parts: any[] = partSources.filter(Array.isArray).flat()
-    let touched = 0
-    let stepAnchor: number | undefined
+    const time = message?.time ?? message?.info?.time ?? row?.time
+    const rowAt = Number(time?.created ?? time?.start ?? time?.completed)
+    let explicitSeen = false
+    let lastExplicitAt: number | undefined
+    let pendingRead = 0
+    let pendingWrite = 0
+    let pending = false
     for (const part of parts) {
       if (part?.type !== "step-finish") continue
       const cache = part?.tokens?.cache
       if (!cache || typeof cache !== "object") continue
-      const hit = Number(cache.read ?? 0) + Number(cache.write ?? 0)
-      if (!Number.isFinite(hit) || hit <= 0) continue
-      touched += hit
-      // The step's own request start beats the row's creation time: the
-      // provider measures the lifetime from the request that touched it.
+      const read = Number(cache.read ?? 0)
+      const write = Number(cache.write ?? 0)
+      if (!Number.isFinite(read) || !Number.isFinite(write) || read < 0 || write < 0 || read + write <= 0) continue
       const stepTime = part?.time ?? part?.info?.time
       const stepStart = Number(stepTime?.created ?? stepTime?.start)
-      if (Number.isFinite(stepStart) && stepStart > 0 && (stepAnchor ?? 0) < stepStart)
-        stepAnchor = stepStart
+      if (Number.isFinite(stepStart) && stepStart > 0) {
+        // Untimed touching steps accumulated so far sit somewhere between
+        // the row's creation and this step; break the chain before it so
+        // their unplaceable reset cannot inflate this read's gap.
+        if (pending) out.push({ at: stepStart, read: 0, write: 0, break: true })
+        pending = false
+        pendingRead = 0
+        pendingWrite = 0
+        explicitSeen = true
+        lastExplicitAt = stepStart
+        out.push({ at: stepStart, read, write })
+        continue
+      }
+      if (explicitSeen) {
+        // An untimed touch after placed ones: it reset the cache at an
+        // unknown point; break the chain at the last placed touch.
+        out.push({ at: lastExplicitAt!, read: 0, write: 0, break: true })
+      }
+      pendingRead += read
+      pendingWrite += write
+      pending = true
     }
-    if (touched <= 0) {
+    if (!explicitSeen && !pending) {
       const cache = message?.tokens?.cache ?? message?.info?.tokens?.cache ?? row?.tokens?.cache
-      if (cache && typeof cache === "object")
-        touched = Number(cache.read ?? 0) + Number(cache.write ?? 0)
+      if (cache && typeof cache === "object") {
+        const read = Number(cache?.read ?? 0)
+        const write = Number(cache?.write ?? 0)
+        if (Number.isFinite(read) && Number.isFinite(write) && read >= 0 && write >= 0 && read + write > 0) {
+          pendingRead += read
+          pendingWrite += write
+          pending = true
+        }
+      }
     }
-    if (!Number.isFinite(touched) || touched <= 0) continue
-    const time = message?.time ?? message?.info?.time ?? row?.time
-    const anchor = stepAnchor ?? Number(time?.created ?? time?.start ?? time?.completed)
-    if (Number.isFinite(anchor) && anchor > 0) return anchor
+    if (!explicitSeen && pending && Number.isFinite(rowAt) && rowAt > 0)
+      out.push({ at: rowAt, read: pendingRead, write: pendingWrite })
   }
-  return undefined
+  return out.sort((a, b) => a.at - b.at)
+}
+
+/** Newest touch across points; the stickiness anchor. Transcript rows are
+ * chronological in practice, but the max also holds when the host supplies
+ * rows out of order. */
+export function newestTouch(touches: ReadonlyArray<CacheTouch>): number | undefined {
+  let newest: number | undefined
+  for (const touch of touches) {
+    if (touch.break) continue
+    if (newest === undefined || touch.at > newest) newest = touch.at
+  }
+  return newest
+}
+
+/** Newest request start on `current` that actually wrote or read cache. */
+export function lastCacheTouch(
+  rows: ReadonlyArray<any>,
+  current: { providerID: string; modelID: string },
+): number | undefined {
+  return newestTouch(cacheTouchPoints(rows, current))
+}
+
+/**
+ * Measured cache-lifetime samples from touch points: for each touch that
+ * READ from the cache, the gap to the previous touch (write or read) on
+ * the same lane. A read is proof the entry was still alive that long after
+ * its last touch, so each sample is a lower bound on the lane's real
+ * lifetime; a write proves nothing about the old entry and samples
+ * nothing. Stateless: the transcript itself is the store.
+ */
+/** A proven gap above this is not plausible for any mainstream provider's
+ * prompt cache (DeepSeek's disk cache tops out at days; documented defaults
+ * sit at minutes-to-hours) and points at a corrupt or unit-mismatched
+ * timestamp; fail closed by dropping it instead of over-holding for days. */
+const SAMPLE_MAX_MS = 86_400_000
+
+export function samplesFromTouches(touches: ReadonlyArray<CacheTouch>): number[] {
+  const samples: number[] = []
+  let prev: number | undefined
+  for (const touch of touches) {
+    if (touch.break) {
+      prev = undefined
+      continue
+    }
+    if (touch.read > 0 && prev !== undefined && touch.at > prev) {
+      const gap = touch.at - prev
+      // An implausible gap is dropped, not recorded; the read itself is
+      // still a touch and becomes the next chain link.
+      if (gap <= SAMPLE_MAX_MS) samples.push(gap)
+    }
+    prev = touch.at
+  }
+  return samples
+}
+
+/** `samplesFromTouches` over a freshly scanned transcript. */
+export function cacheHitSamples(
+  rows: ReadonlyArray<any>,
+  current: { providerID: string; modelID: string },
+): number[] {
+  return samplesFromTouches(cacheTouchPoints(rows, current))
+}
+
+/** Effective stickiness lifetime. The model's declared `settings.cache.ttl`
+ * wins outright; otherwise the compiled provider default (or the `cacheTtlMs`
+ * option as its fallback) is extended by the lane's longest measured
+ * still-alive gap, and an explicitly set option caps that extension - the
+ * option is the user's fallback estimate, never a replacement for the
+ * compiled provider default, and `0` (already checked by callers) disables
+ * the whole gate. */
+export function effectiveCacheTtl(sources: {
+  declared?: number
+  providerDefault?: number
+  optionMs: number
+  optionExplicit?: boolean
+  observed?: number
+}): number {
+  // Fail closed against non-finite or negative inputs: a corrupt value
+  // drops its source instead of extending or disabling the hold.
+  const finite = (n: number | undefined): number | undefined =>
+    n !== undefined && Number.isFinite(n) && n >= 0 ? n : undefined
+  const declared = finite(sources.declared)
+  if (declared !== undefined) return declared
+  const providerDefault = finite(sources.providerDefault)
+  const optionMs = finite(sources.optionMs) ?? 0
+  const observed = finite(sources.observed)
+  const base = providerDefault ?? optionMs
+  const cap = sources.optionExplicit ? optionMs : Number.POSITIVE_INFINITY
+  const extension = Math.min(observed ?? 0, cap)
+  return Math.max(base, extension)
 }
 
 /** True while the current model's prompt cache is expected to be alive.
@@ -2950,19 +3084,24 @@ export function lastCacheTouch(
  * duration after the last active request, but they cannot create one: a
  * session with no cache touch is still cold. OpenCode discards warming
  * responses and adds no history rows, so the anchor only ever moves on an
- * active turn. `warmingMs` is 0 when off. */
+ * active turn. `warmingMs` is 0 when off. Pass `anchor` to reuse a touch
+ * list already computed for the turn; otherwise rows are scanned. */
 export function cacheAlive(
   rows: ReadonlyArray<any>,
   current: { providerID: string; modelID: string },
   ttlMs: number,
   warmingMs: number = 0,
   now: number = Date.now(),
+  anchor?: number,
 ): boolean {
   if (ttlMs <= 0) return false
-  const anchor = lastCacheTouch(rows, current)
-  if (anchor === undefined) return false
+  const at = anchor ?? lastCacheTouch(rows, current)
+  if (at === undefined) return false
+  // A touch dated in the future is a clock fault on the host or the
+  // provider report; trusting it would hold forever, so fail closed.
+  if (at - now > 60_000) return false
   const lifetime = warmingMs > 0 ? Math.max(ttlMs, warmingMs) : ttlMs
-  return now - anchor < lifetime
+  return now - at < lifetime
 }
 
 export interface RouteConfig {

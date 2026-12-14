@@ -9,6 +9,8 @@ import {
   AUTO_PROVIDER,
   CACHE_TTL_MS_DEFAULT,
   cacheAlive,
+  cacheHitSamples,
+  effectiveCacheTtl,
   lastCacheTouch,
   parseCacheTtl,
   parseCacheTtlOption,
@@ -1193,6 +1195,21 @@ describe("lastCacheTouch / cacheAlive", () => {
     expect(cacheAlive(touched, current, 5_000, 1_800_000, 1_801_500)).toBe(false)
     expect(cacheAlive([], current, 5_000, 1_800_000, 999_000)).toBe(false)
   })
+
+  test("anchors can be supplied from a precomputed touch scan; future anchors fail closed", () => {
+    const row = (at: number, cache: { read: number; write: number }) => ({
+      type: "assistant",
+      providerID: "acme",
+      modelID: "base",
+      time: { created: at },
+      content: [{ type: "step-finish", tokens: { cache } }],
+    })
+    const rows = [row(1_000, { write: 100, read: 0 }), row(4_000, { read: 90, write: 0 })]
+    expect(cacheAlive(rows, current, 5_000, 0, 8_000, 4_000)).toBe(true)
+    expect(cacheAlive(rows, current, 5_000, 0, 9_500, 4_000)).toBe(false)
+    // A touch dated in the future is a clock fault: fail closed.
+    expect(cacheAlive(rows, current, 5_000, 0, 4_000, 70_000)).toBe(false)
+  })
 })
 
 describe("warmingMsOf", () => {
@@ -1202,6 +1219,209 @@ describe("warmingMsOf", () => {
     expect(warmingMsOf(true)).toBe(1_800_000)
     expect(warmingMsOf({ duration: "1h" })).toBe(3_600_000)
     expect(warmingMsOf({ interval: "auto" })).toBe(1_800_000)
+  })
+})
+
+describe("cacheHitSamples", () => {
+  const current = { providerID: "acme", modelID: "base" }
+  const touch = (at: number, cache: { read?: number; write?: number }) => ({
+    type: "assistant",
+    providerID: "acme",
+    modelID: "base",
+    time: { created: at },
+    content: [{ type: "step-finish", tokens: { cache } }],
+  })
+
+  test("a read gap to the previous touch is a proven-alive sample", () => {
+    const rows = [
+      touch(1_000, { write: 100 }),
+      touch(16_000, { read: 90, write: 0 }),
+      touch(17_000, { read: 0, write: 20 }),
+    ]
+    expect(cacheHitSamples(rows, current)).toEqual([15_000])
+    expect(lastCacheTouch(rows, current)).toBe(17_000)
+  })
+
+  test("every read samples its own gap; writes sample nothing", () => {
+    const rows = [
+      touch(1_000, { write: 10 }),
+      touch(5_000, { read: 5 }),
+      touch(6_000, { read: 4 }),
+      touch(20_000, { read: 3 }),
+    ]
+    expect(cacheHitSamples(rows, current)).toEqual([4_000, 1_000, 14_000])
+  })
+
+  test("other models and first touches contribute nothing", () => {
+    const rows = [
+      { type: "assistant", providerID: "acme", modelID: "base", time: { created: 1_000 }, content: [{ type: "step-finish", tokens: { cache: { read: 10, write: 0 } } }] },
+      { type: "assistant", providerID: "zeta", modelID: "flagship", time: { created: 2_000 }, content: [] },
+      { type: "assistant", providerID: "acme", modelID: "base", time: { created: 3_000 }, content: [{ type: "step-finish", tokens: { cache: { read: 0, write: 5 } } }] },
+    ]
+    // The acme rows are a write-first sequence: no read ever follows a touch.
+    expect(cacheHitSamples(rows, current)).toEqual([])
+    expect(cacheHitSamples(rows, { providerID: "zeta", modelID: "flagship" })).toEqual([])
+    expect(cacheHitSamples([], current)).toEqual([])
+  })
+
+  test("wrapped rows, row-level token fallbacks and NaN guards read like flat rows", () => {
+    const rows = [
+      {
+        info: { role: "assistant", model: { providerID: "acme", id: "base" }, time: { created: 1_000 } },
+        parts: [{ type: "step-finish", tokens: { cache: { read: 0, write: 100 } } }],
+      },
+      // Row-level tokens fallback: anchor at row time, one sample.
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 11_000 },
+        tokens: { cache: { read: 50, write: 0 } },
+      },
+      // NaN and negative cache values contribute nothing.
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 12_000 },
+        content: [{ type: "step-finish", tokens: { cache: { read: Number.NaN } } }],
+      },
+      { type: "assistant", providerID: "acme", modelID: "base", time: { created: 20_000 }, content: [{ type: "step-finish", tokens: { cache: { read: -5, write: 3 } } }] },
+      { type: "assistant", providerID: "acme", modelID: "base", time: { created: 30_000 }, content: [{ type: "step-finish", tokens: { cache: { read: 1, write: 0 } } }] },
+    ]
+    // The 20s row's read+write sums to -2, so the guard drops it entirely
+    // and the 30s read measures from the 11s touch.
+    expect(cacheHitSamples(rows, current)).toEqual([10_000, 19_000])
+  })
+
+  test("multi-step rows sample per step timestamp; untimed steps share the row time", () => {
+    const rows = [
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 1_000 },
+        content: [
+          { type: "step-finish", time: { created: 2_000 }, tokens: { cache: { write: 10 } } },
+          { type: "step-finish", time: { created: 9_000 }, tokens: { cache: { read: 8 } } },
+        ],
+      },
+      // Untimed touching step: anchors at the row's creation time.
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 25_000 },
+        content: [{ type: "step-finish", tokens: { cache: { read: 7 } } }],
+      },
+    ]
+    expect(cacheHitSamples(rows, current)).toEqual([7_000, 16_000])
+  })
+
+  test("a row's time never outranks an explicit step time in the same row", () => {
+    const rows = [
+      {
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { completed: 40_000 },
+        content: [
+          { type: "step-finish", time: { created: 10_000 }, tokens: { cache: { write: 5 } } },
+          // Untimed step next to an explicit one: no row-time point is added.
+          { type: "step-finish", tokens: { cache: { read: 4 } } },
+        ],
+      },
+    ]
+    expect(lastCacheTouch(rows, current)).toBe(10_000)
+    expect(cacheHitSamples(rows, current)).toEqual([])
+  })
+
+  test("a mixed timed/untimed row breaks the sample chain around it", () => {
+    const rows = [
+      touch(1_000, { write: 100 }),
+      {
+        // The untimed write resets the cache at an unknown point, so the
+        // 20_000 read must not sample across it.
+        type: "assistant",
+        providerID: "acme",
+        modelID: "base",
+        time: { created: 5_000 },
+        content: [
+          { type: "step-finish", tokens: { cache: { write: 5 } } },
+          { type: "step-finish", time: { created: 20_000 }, tokens: { cache: { read: 4 } } },
+        ],
+      },
+      touch(25_000, { read: 3 }),
+    ]
+    // The chain restarts after the break: the 25_000 read samples from the
+    // 20_000 touch, not from the 1_000 row.
+    expect(cacheHitSamples(rows, current)).toEqual([5_000])
+  })
+
+  test("a gap beyond the plausibility ceiling is dropped, not recorded", () => {
+    const rows = [
+      touch(1_000, { write: 10 }),
+      // 86_402_000 ms after the write: above the 24 h ceiling, dropped.
+      touch(1_000 + 86_402_000, { read: 9 }),
+      touch(1_000 + 86_403_000, { read: 8 }),
+    ]
+    // The dropped gap resets nothing (the read is still a touch): the next
+    // read measures the 1_000 ms since it.
+    expect(cacheHitSamples(rows, current)).toEqual([1_000])
+  })
+
+  test("mixed-sign cache fields contribute nothing", () => {
+    const rows = [
+      touch(1_000, { write: 10 }),
+      // read: 10, write: -5 passes a naive sum check; the field guard drops it.
+      { type: "assistant", providerID: "acme", modelID: "base", time: { created: 5_000 }, content: [{ type: "step-finish", tokens: { cache: { read: 10, write: -5 } } }] },
+      { type: "assistant", providerID: "acme", modelID: "base", time: { created: 6_000 }, content: [{ type: "step-finish", tokens: { cache: { read: -5, write: 10 } } }] },
+    ]
+    expect(cacheHitSamples(rows, current)).toEqual([])
+  })
+})
+
+describe("effectiveCacheTtl", () => {
+  const sources = (over: Partial<Parameters<typeof effectiveCacheTtl>[0]>) => ({
+    optionMs: 300_000,
+    ...over,
+  })
+
+  test("declared settings.cache.ttl wins outright", () => {
+    expect(effectiveCacheTtl(sources({ declared: 60_000, providerDefault: 1_800_000, observed: 90_000 }))).toBe(60_000)
+  })
+
+  test("the compiled provider default outranks the option, explicit or not", () => {
+    expect(effectiveCacheTtl(sources({ providerDefault: 1_800_000 }))).toBe(1_800_000)
+    expect(effectiveCacheTtl(sources({ providerDefault: 1_800_000, optionExplicit: true }))).toBe(1_800_000)
+  })
+
+  test("measured hits extend the undeclared estimate up to the proof", () => {
+    expect(effectiveCacheTtl(sources({ observed: 2_400_000 }))).toBe(2_400_000)
+    expect(effectiveCacheTtl(sources({ providerDefault: 1_800_000, observed: 2_400_000 }))).toBe(2_400_000)
+    expect(effectiveCacheTtl(sources({ observed: 60_000 }))).toBe(300_000)
+  })
+
+  test("an explicitly set option caps the extension instead of being extended", () => {
+    expect(
+      effectiveCacheTtl(sources({ optionMs: 600_000, optionExplicit: true, observed: 2_400_000 })),
+    ).toBe(600_000)
+    // The provider default still stands above the option; the cap only
+    // bounds the measured extension.
+    expect(
+      effectiveCacheTtl(sources({ providerDefault: 1_800_000, optionMs: 600_000, optionExplicit: true, observed: 2_400_000 })),
+    ).toBe(1_800_000)
+  })
+
+  test("declared 0 disables the hold outright", () => {
+    expect(effectiveCacheTtl(sources({ declared: 0, providerDefault: 1_800_000, observed: 90_000 }))).toBe(0)
+  })
+
+  test("non-finite or negative inputs fail closed to their source being absent", () => {
+    expect(effectiveCacheTtl(sources({ declared: Number.POSITIVE_INFINITY, observed: Number.POSITIVE_INFINITY }))).toBe(300_000)
+    expect(effectiveCacheTtl(sources({ observed: Number.POSITIVE_INFINITY }))).toBe(300_000)
+    expect(effectiveCacheTtl(sources({ providerDefault: Number.NaN }))).toBe(300_000)
+    expect(effectiveCacheTtl(sources({ optionMs: -5, providerDefault: undefined, observed: 10_000 }))).toBe(10_000)
   })
 })
 
