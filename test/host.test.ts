@@ -820,3 +820,28 @@ describe("agent-initiated escalation (approvals.escalation)", () => {
     expect(newer.message ?? "").toContain("second ask")
   })
 })
+describe("default-on feature wiring", () => {
+  test("no options registers approval and compaction hooks", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx()
+    await plugin.setup(built.ctx)
+    expect(built.hooks.has("permission:evaluate")).toBe(true)
+    expect(built.hooks.has("session:compaction")).toBe(true)
+  })
+
+  test("bare false opts both out", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({ approvals: false, compaction: false })
+    await plugin.setup(built.ctx)
+    expect(built.hooks.has("permission:evaluate")).toBe(false)
+    expect(built.hooks.has("session:compaction")).toBe(false)
+  })
+
+  test("enabled:false opts both out", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({ approvals: { enabled: false }, compaction: { enabled: false } })
+    await plugin.setup(built.ctx)
+    expect(built.hooks.has("permission:evaluate")).toBe(false)
+    expect(built.hooks.has("session:compaction")).toBe(false)
+  })
+})

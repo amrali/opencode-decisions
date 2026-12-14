@@ -13,8 +13,8 @@ A **decision model** answers typed questions about content with calibrated proba
 | **Model routing** | Before a turn, the decision model picks the model and reasoning effort it runs on. Engages on the `Auto` or `Auto Review` picker entry and stays armed on the resulting pick; agent profiles tune `plan` and `explore` turns. The session keeps the resolved model, which the footer and `/jev-status` show. | Auto and Review on; effort: pair |
 | **Done-check** | At session idle, a completion probe notices if the agent stopped early - capped per user message and per session, silent when the turn is done. | off |
 | **Semantic search** | `jev_find` answers "where is this *discussed*?" - a decision-model cascade over the codebase for questions grep cannot phrase. | on |
-| **Approvals** | Permission requests are vetted (reversible? on-task? harmful?): routine work auto-runs, clearly harmful work is refused, you see only the uncertain middle. | off |
-| **Compaction** | Context compaction keeps, truncates, or drops each tool call by decision-model verdict instead of summarizing - user and assistant text stays verbatim. | off |
+| **Approvals** | Permission requests are vetted (reversible? on-task? harmful?): routine work auto-runs, clearly harmful work is refused, you see only the uncertain middle. | on |
+| **Compaction** | Context compaction keeps, truncates, or drops each tool call by decision-model verdict instead of summarizing - user and assistant text stays verbatim. | on |
 
 Clean verdicts cost nothing: a passing screen, a delegated approval, or a likely-done probe writes nothing to the transcript and stays UI-only.
 
@@ -80,7 +80,7 @@ home.file.".config/opencode/opencode-decisions/index.ts".source =
 
 ## Configuration
 
-Screening, scrubbing, the judgment tools (including `jev_find`), and the commands run out of the box. Everything below is optional; turn a part off with the object form (`"screen": { "enabled": false }`).
+Screening, scrubbing, the judgment tools (including `jev_find`), approvals, compaction, and the commands run out of the box. Everything below is optional; turn a part off with the object form (`"screen": { "enabled": false }`). Approvals and compaction also accept a bare `false` (`"approvals": false`, `"compaction": false`) as an opt-out.
 
 ```jsonc
 // opencode.json(c)
@@ -110,8 +110,8 @@ Screening, scrubbing, the judgment tools (including `jev_find`), and the command
         "effort": { "mode": "pair" },  // pair mode by default; "always" also routes hand-picked models
         "doneCheck": { "auto": true }, // idle completion probe
         "find": { "enabled": true },   // semantic code search (on by default; false removes it)
-        "approvals": true,             // vetted permission requests
-        "compaction": { "enabled": true, "mode": "replace" }
+        "approvals": true,             // vetted permission requests (on by default; false opts out)
+        "compaction": { "mode": "replace" } // on by default; false or enabled:false opts out
       },
     },
   ],
@@ -135,8 +135,8 @@ Screening, scrubbing, the judgment tools (including `jev_find`), and the command
 | `effort` | `{ "mode": "pair" }` | [Model routing](docs/routing.md) |
 | `doneCheck` | off | [Done-check](docs/done-check.md) |
 | `find` | on | [Semantic search](docs/find.md) |
-| `approvals` | off | [Approvals](docs/approvals.md) |
-| `compaction` | off | [Compaction](docs/compaction.md) |
+| `approvals` | on (`false` opts out) | [Approvals](docs/approvals.md) |
+| `compaction` | on (`false` or `{ "enabled": false }` opts out) | [Compaction](docs/compaction.md) |
 | `toasts` | `error` floor for every event | [Event toasts](docs/tools.md#event-toasts-toasts) |
 
 ## Guarantees

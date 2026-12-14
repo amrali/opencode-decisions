@@ -38,7 +38,8 @@
 //                                 path judgments, windowed passage judgments
 //                                 (registered by default; find.enabled=false
 //                                 removes it)
-//   compact System One based history compaction (opt-in) following
+//   compact System One based history compaction (on by default; compaction:false
+//                                 opts out) following
 //                                 tamaratran/fast-jev-compaction: tool calls and
 //                                 results are dropped/truncated by jev verdicts,
 //                                 user/assistant text stays verbatim
@@ -126,6 +127,7 @@ import {
   doneTranscript,
   doneVerdict,
   effectiveJevModel,
+  enabledByDefault,
   judgeFailureRetryable,
   noteFailure,
   parseFallbackCooldownMs,
@@ -2625,12 +2627,11 @@ export default Plugin.define({
     const findEnabled = o.find !== false && o.find?.enabled !== false
     const approvalsRaw: any = o.approvals
     const approvalsObj: any = typeof approvalsRaw === "object" && approvalsRaw !== null ? approvalsRaw : {}
-    // Enabled by `approvals: true` (full delegation) or an object config;
-    // disabled by omitting the key or `false`. Any object is parsed into a
-    // verdict→effect policy; the deprecated single `mode` key maps onto the
-    // same knobs and logs a one-time deprecation notice.
-    const approvalsEnabled =
-      approvalsRaw === true || (typeof approvalsRaw === "object" && approvalsRaw !== null)
+    // On by default: omitting the key behaves like `approvals: true` (full
+    // delegation); only an explicit `false` or `{ enabled: false }` stands it
+    // down. Any object is parsed into a verdict→effect policy; the deprecated
+    // single `mode` key maps onto the same knobs and logs a one-time notice.
+    const approvalsEnabled = enabledByDefault(approvalsRaw)
     const parsedPolicy = parseApprovalsPolicy(
       approvalsEnabled && typeof approvalsRaw === "object" ? approvalsRaw : {},
     )
@@ -2702,6 +2703,12 @@ export default Plugin.define({
     if (approvalsObj.escalation !== undefined && !approvalsEscalation) {
       console.log("[jev] approvals: ignoring unsupported escalation value - use true")
     }
+    // Compaction is on by default too; `compaction: false` or
+    // `{ enabled: false }` opts out. Idle auto-compaction stays off (`auto`).
+    const compactionRaw: any = o.compaction
+    const compactionObj: any =
+      typeof compactionRaw === "object" && compactionRaw !== null ? compactionRaw : {}
+    const compactionEnabled = enabledByDefault(compactionRaw)
     const location = (ctx as any).location?.directory ?? ""
 
     // Every failed jev call posts a "[jev-error] …" synthetic row - there is
@@ -3068,8 +3075,7 @@ export default Plugin.define({
 
     const statusFeatures = (doneNudges?: number): JevStatusInfo["features"] => {
       const rows: JevStatusInfo["features"] = []
-      const compactionOn = o.compaction?.enabled === true
-      const idle = parseIdleAuto(o.compaction?.auto)
+      const idle = parseIdleAuto(compactionObj.auto)
       rows.push({
         name: "screen",
         state: `${screenEnabled ? "on" : "off"} · ${screenMode}/${screenAnnotation} · ${screenTools === "all" ? "all tools" : screenTools.join(",")}`,
@@ -3147,8 +3153,8 @@ export default Plugin.define({
       })
       rows.push({
         name: "compaction",
-        state: compactionOn
-          ? `${o.compaction?.mode === "clean" ? "clean" : "replace"}${idle.tokens > 0 || idle.share > 0 ? ` · idle ${idle.tokens > 0 ? `${idle.tokens}tok` : `${idle.share}x window`}` : ""}`
+        state: compactionEnabled
+          ? `${compactionObj.mode === "clean" ? "clean" : "replace"}${idle.tokens > 0 || idle.share > 0 ? ` · idle ${idle.tokens > 0 ? `${idle.tokens}tok` : `${idle.share}x window`}` : ""}`
           : "off",
       })
       const toastFilters = parseToastFilters((o as any).toasts)
@@ -4407,7 +4413,7 @@ export default Plugin.define({
       }
     }
 
-    // -- approvals: jev vets permission prompts, or enacts decisive verdicts (opt-in) --
+    // -- approvals: jev vets permission prompts, or enacts decisive verdicts (on by default) --
 
     if (approvalsEnabled) {
       const permissionApi = (ctx as any).permission
@@ -5822,7 +5828,7 @@ export default Plugin.define({
             try {
               if (!jevCompactTrigger) {
                 throw new Error(
-                  'System One compaction is disabled - enable "compaction": { "enabled": true } in the jev plugin options',
+                  'System One compaction is disabled - enable it by omitting "compaction" or removing a false / "enabled": false opt-out',
                 )
               }
               await jevCompactTrigger(sessionID)
@@ -6163,7 +6169,7 @@ export default Plugin.define({
       }
     }
 
-    // -- compaction: System One decides which history is stale (opt-in) --
+    // -- compaction: System One decides which history is stale (on by default) --
     // Port of tamaratran/fast-jev-compaction onto session.hook("compaction").
     // The handler NEVER throws: a jev failure means the built-in compaction
     // runs on an unmodified transcript (hook failures would defect otherwise).
@@ -6176,10 +6182,10 @@ export default Plugin.define({
     // it outside the compaction block, and a scoped reference would die
     // there (ReferenceError) for every compaction-enabled config, killing
     // the whole plugin's setup (all hooks and tools) after registration.
-    const idleAuto = parseIdleAuto(o.compaction?.auto)
+    const idleAuto = parseIdleAuto(compactionObj.auto)
 
-    if (o.compaction?.enabled === true) {
-      const c: any = o.compaction ?? {}
+    if (compactionEnabled) {
+      const c: any = compactionObj
       const num = (v: unknown, d: number) =>
         typeof v === "number" && Number.isFinite(v) ? v : d
       // One line per idle event with the estimate (compaction.debug): without
@@ -6594,7 +6600,7 @@ export default Plugin.define({
               )
               .join("+")
           : "off"
-      } done-check=${doneCheckAuto ? `auto(notify<${notifyBelow.toFixed(2)})` : "off"} find=${findEnabled ? "on" : "off"} approvals=${approvalsEnabled ? `on(${approvalsPolicy.onApprove}/${approvalsPolicy.onRefuse}/nv:${approvalsPolicy.onNoVerdict}/gate:${approvalsPolicy.onGate}${approvalsSandboxNote ? "+sandbox" : ""}${approvalsEscalation ? "+esc" : ""})` : "off"} compaction=${o.compaction?.enabled === true ? (o.compaction?.mode === "clean" ? "clean" : "replace") : "off"}${o.compaction?.enabled === true && (idleAuto.tokens > 0 || idleAuto.share > 0) ? `+idle(${idleAuto.tokens > 0 ? idleAuto.tokens : `${idleAuto.share}×window`})` : ""} picker(${pickerRows().length}${DECISION_SOURCE ? ":" + DECISION_SOURCE : ""}) (provider=opencode model=${resolveModel()} endpoint=${resolveEndpoint()})`,
+      } done-check=${doneCheckAuto ? `auto(notify<${notifyBelow.toFixed(2)})` : "off"} find=${findEnabled ? "on" : "off"} approvals=${approvalsEnabled ? `on(${approvalsPolicy.onApprove}/${approvalsPolicy.onRefuse}/nv:${approvalsPolicy.onNoVerdict}/gate:${approvalsPolicy.onGate}${approvalsSandboxNote ? "+sandbox" : ""}${approvalsEscalation ? "+esc" : ""})` : "off"} compaction=${compactionEnabled ? (compactionObj.mode === "clean" ? "clean" : "replace") : "off"}${compactionEnabled && (idleAuto.tokens > 0 || idleAuto.share > 0) ? `+idle(${idleAuto.tokens > 0 ? idleAuto.tokens : `${idleAuto.share}×window`})` : ""} picker(${pickerRows().length}${DECISION_SOURCE ? ":" + DECISION_SOURCE : ""}) (provider=opencode model=${resolveModel()} endpoint=${resolveEndpoint()})`,
     )
 
     // Plugin reload/unload must stop the idle loops: without a cleanup the

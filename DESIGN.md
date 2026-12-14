@@ -670,13 +670,13 @@ never a decision.
 
 Delegation tension: the System One guideline "a probability is never
 permission by itself" targets an agent improvising approvals around the
-human. The feature still resolves it explicitly: delegation is opt-in in
-config, bounded by the deterministic gates that run before any jev call,
-constrained again by the allowlist, and logged. `auto` now enacts automatic
-*denies* too (it previously never auto-denied): the decisive deny verdict is
-steered to critical operations by its criterion, denies are the fail-safe
-direction (a wrong refusal is visible feedback to the agent, unlike a wrong
-unattended approval), and below-bar denies still reach the human. The rm
+human. The feature still resolves it explicitly: delegation is on by default
+(opt out with `approvals: false`), bounded by the deterministic gates that run
+before any jev call, constrained again by the allowlist, and logged. `auto` now
+enacts automatic *denies* too (it previously never auto-denied): the decisive
+deny verdict is steered to critical operations by its criterion, denies are the
+fail-safe direction (a wrong refusal is visible feedback to the agent, unlike a
+wrong unattended approval), and below-bar denies still reach the human. The rm
 gate narrowed to recursive deletions aimed at absolute or tilde paths;
 workspace-local cleanup is judged instead of pre-gated, because it was the
 single most common needless prompt.

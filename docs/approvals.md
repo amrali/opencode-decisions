@@ -1,6 +1,6 @@
 # Jev-assisted approvals
 
-Permission requests can be vetted by jev before they reach you. Opt-in: omit `approvals` (or set it `false`) and nothing changes; `true`, `{}`, or an object enables it. Only requests the host would already prompt you about are judged - already-allowed and explicitly denied requests never cost a call, and read-only requests skip the judge by default (`readonlyAllow`, see below).
+Permission requests can be vetted by jev before they reach you. On by default: omitting `approvals` behaves like `approvals: true` (full delegation); set it `false` (or `{ "enabled": false }`) to stand it down. `true` and objects also enable it. Only requests the host would already prompt you about are judged - already-allowed and explicitly denied requests never cost a call, and read-only requests skip the judge by default (`readonlyAllow`, see below).
 
 One request asks three scored questions:
 
@@ -12,7 +12,7 @@ Resolution is fail-closed: `harmful` at or above the refuse bar refuses first - 
 
 ## Delegation
 
-Automatic decisions are an explicit delegation you opt into. What each verdict enacts:
+Automatic decisions are a delegation, on by default and opt-out via `false`. What each verdict enacts:
 
 - **Full delegation** (the default: `true`, `{}`, or an object that omits these keys): approve auto-runs, refuse refuses.
 - `onApprove: "ask"` holds every approve at the prompt with its confidence (`[jev] approves (0.93) - held for you`) - vetting opinions only, no automatic yes.
@@ -129,6 +129,7 @@ Notes:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `enabled` | `true` | On without any config; `approvals: false` or `{ "enabled": false }` stands the feature down. |
 | `stats` | `true` | Records aggregate approval outcomes in plugin storage: per `(action, command-prefix)` outcome counts, confidence bands, judge-failure causes, and latency. Read-only fast-path allows carry a `readonly` count and a `reason/readonly` band, and `approvals.permissions` resolutions carry `reason/rule-allow`, `reason/rule-ask`, or `reason/rule-deny`, so delegated outcomes stay distinguishable from judged ones; child-session `subagent`/`question` resolutions carry `reason/nested`. `/jev-approval-stats` prints totals, the top slices, and a suggested `minConfidence` bar pair (0.95-mass floors, shown from 50 samples per direction). Set `false` to skip recording. |
 | `gates` | `{ secrets: true, readonlyBypass: true }` | The two deterministic-gate toggles. `gates.secrets`: the built-in secret-path gate (see above). `gates.readonlyBypass`: read-only chains skip the destructive-pattern gate. Set either member `false` for stricter behavior; unknown keys are ignored. |
 | `onGate` | `"deny"` | What a gate hold enacts: `"deny"` refuses the request with the reason as tool feedback, so the model re-plans without a prompt; `"ask"` leaves the hold at your prompt (`[jev] gate: secret path - review required`). |

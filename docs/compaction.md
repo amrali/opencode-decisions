@@ -1,6 +1,6 @@
 # System One compaction
 
-Opt-in with `"compaction": { "enabled": true }`. Replaces OpenCode's lossy summarizer with Jev verdicts per tool call (the approach is ported from [tamaratran/fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction)):
+On by default: set `"compaction": false` or `"compaction": { "enabled": false }` to stand it down. Replaces OpenCode's lossy summarizer with Jev verdicts per tool call (the approach is ported from [tamaratran/fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction)):
 
 - Each non-pinned tool call gets two questions: does the call still matter, and does its result still need to stay verbatim?
 - Result relevant → keep call and result. Call only → keep the call, truncate the result to its head plus a size note. Neither → drop both together.
@@ -11,15 +11,15 @@ Opt-in with `"compaction": { "enabled": true }`. Replaces OpenCode's lossy summa
 
 Fail-closed: a missing key, a jev failure, a malformed answer, a history that cannot be fitted, or a judgment request estimated over Jev's limit (about 60k tokens, or 250k with `longContext`) leaves compaction entirely to OpenCode's built-in summarizer on the unmodified transcript. Decisions are never half-applied.
 
-Running `/compact` again within a minute of a jev pass yields to the built-in summarizer (the jev summary ends with a reminder). `/jev-compact` (requires `enabled`) is the explicit jev-only ask: in `replace` mode the pruned summary applies with no summarizer call, in `clean` mode the kept message counts are announced before the summarizer, and "nothing stale", duplicate-pass, and failure cases abort visibly instead of silently rerouting.
+Running `/compact` again within a minute of a jev pass yields to the built-in summarizer (the jev summary ends with a reminder). `/jev-compact` (unavailable when disabled) is the explicit jev-only ask: in `replace` mode the pruned summary applies with no summarizer call, in `clean` mode the kept message counts are announced before the summarizer, and "nothing stale", duplicate-pass, and failure cases abort visibly instead of silently rerouting.
 
-Privacy: judging needs to see the conversation, so enabling compaction sends the transcript (scrubbed of known secret formats, with tool results replaced by short size notes) to your Jev endpoint. Verdicts are cached; the state text is never persisted.
+Privacy: judging needs to see the conversation, so compaction (on by default) sends the transcript (scrubbed of known secret formats, with tool results replaced by short size notes) to your Jev endpoint unless you opt out. Verdicts are cached; the state text is never persisted.
 
 ## Options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `false` | Off unless explicitly enabled. |
+| `enabled` | `true` | On unless explicitly disabled; `compaction: false` opts out too. |
 | `mode` | `"replace"` | `"replace"` supplies the pruned transcript as the summary; `"clean"` only rewrites messages and keeps OpenCode's summarizer. |
 | `summary` | `"report"` | Shape of the hook-supplied summary. `"report"` is a five-line counts-only audit note; `"transcript"` replays the kept user/assistant text verbatim (plus per-call verdicts). |
 | `keepThreshold` | `0.5` | Verdict probability at which a call/result survives. |

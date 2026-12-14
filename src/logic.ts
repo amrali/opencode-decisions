@@ -10,6 +10,25 @@ import { createHash } from "node:crypto"
 import fuzzysort from "fuzzysort"
 
 // ---------------------------------------------------------------------------
+// Feature toggles that are on unless the operator opts out
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a default-on feature is enabled. Omitted, `true`, and object forms
+ * enable it; an explicit `false` or `{ enabled: false }` stands it down. Any
+ * other value stays off so a typo cannot silently switch on approvals or
+ * compaction.
+ */
+export function enabledByDefault(raw: unknown): boolean {
+  if (raw === undefined || raw === true) return true
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const enabled = (raw as Record<string, unknown>).enabled
+    return enabled === undefined || enabled === true
+  }
+  return false
+}
+
+// ---------------------------------------------------------------------------
 // Idle auto-compaction trigger options (compaction.auto)
 // ---------------------------------------------------------------------------
 
