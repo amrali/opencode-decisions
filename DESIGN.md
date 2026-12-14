@@ -339,62 +339,47 @@ pin storage). Rationale worth remembering when extending it:
   used to return silently and the done-check notice still posted into a
   guaranteed ConnectionRefused. It now reports "not safe", and the notice
   is skipped (logged) instead of waking a dead turn.
-  Idle reset (the resting point pull-back - auto entry or, for plain
-  auto effort, the model's default variant) lives in a shared idle
-  subscription and only touches plugin-made switches (proven by the
-  pin's own target against the live selection),
-  is best effort (no usable idle events = stays parked until the next
-  prompt re-routes), and writes its own pin so the chain stays
-  verifiable. In v2 the end of a turn is the terminal
-  `session.execution.{succeeded,failed,interrupted}` event - builds of
-  this era never broadcast `session.idle` on the stream, so the shared
-  extractor accepts both; subscribing to execution events also puts the
-  resting point back IMMEDIATELY after the turn, so the picker reads the
-  auto entry at rest and the per-turn pick stays invisible to the user.
-  **Resting-reset hardening** (2026-11-18): a skipped pull-back is not
-  cosmetic - off the entry, routing disengages and the picker keeps
-  showing the real model, which is exactly what "sometimes it does not go
-  back to Auto" looked like. Three defects closed. (1) The gate demanded
-  the newest `model-switched` row match the pin on BOTH ends, so any
-  legitimate `from` drift (see (2)) or an unreadable context - no row at
-  all - stranded the session. The reset now proves provenance from the
-  live selection alone: `pinOwnPick` compares the session's current model
-  against the pin's `to`, a manual model pick still differs in `to` and
-  stands down silently, and the transcript read is gone from the
-  reset entirely. (2) `ensureOffEntry` (the done-check notice and idle
-  compaction) used to switch off an entry without recording a pin, so the
-  next reset had nothing naming the pick and the session stayed off its
-  entry for good; it now records one through `entryExitPin`, the helper the
-  pre-judge fail-safe writes too, so the two shapes cannot drift. (3) Every
-  idle subscription (reset, done-check, idle compaction) re-attaches with
-  backoff when its stream ends - a stream killed by a restart or a
-  transient error used to take that feature down for the rest of the
-  process lifetime, and an empty stream climbs the backoff instead of
-  spinning a retry-and-warn cycle. Skips that indicate a real failure
-  (unreadable session model, stale pin, a same-model variant mismatch -
-  which is what a host that dropped the recorded variant looks like) log
-  once per session per minute, and a routed session admitted while it
-  still sits on its pinned pick logs that the reset never ran - the
-  otherwise-silent signature of a dead event stream.
+  **Rest on the pick** (2026-12-12): the idle re-park was removed. Every
+  routed turn used to pay at least two `switchModel` calls (auto → pick,
+  then pick → auto at idle), and the reset's own failure modes ("sometimes
+  it does not go back to Auto") came entirely from that round trip. The
+  session now stays on the concrete pick; the pin's `to` is the provenance
+  that says the placement is ours. `pinOwnPick` keeps a manual pick in the
+  stand-down state, and selecting an entry re-arms. A missing judge verdict
+  is now safe by construction: the turn runs on the last real model rather
+  than the closed-port entry. `ensureOffEntry` is retained only where a turn
+  is posted without a prompt (done-check notices, compaction), because
+  those still bypass the prompt fail-safe.
+- **Same-provider resolve hook** (2026-12-12): OpenCode 2.2.7 added the
+  experimental `session.hook("experimental.model.resolve", ...)`, which
+  changes the model used for a request without changing the session's
+  selection. A live spike on 2.5.1 established that it mutates `event.model`,
+  fires for `title`/`primary` (and per docs `compaction`/`generate`), records
+  the resolved model plus usage and cost on the assistant message, and
+  rejects a target from another provider with `ModelUnavailableError`.
+  Hidden (`enabled: false`) models are valid targets but cannot be the
+  session's selected model. Since our default pool is cross-provider and the
+  auto entry lives on the synthetic `opencode-decisions` provider, every
+  real target is cross-provider relative to the selection: the hook alone
+  cannot replace `switchModel`. The adapter therefore judges in the prompt
+  hook as before, switches only when the picked provider changes, and
+  caches the `(model, variant)` pick for a resolve hook that applies a
+  same-provider pick with no switch row. The hook checks pin ownership so a
+  manual pick is never overridden, skips titles, and is a no-op when the
+  cache is empty or the provider differs. It is behind a runtime capability
+  check; on older hosts the behavior degrades to the rest-on-the-pick flow.
+  The picker shows `(auto:<model>@<variant>)` through a UI-only RPC event,
+  since native `model-switched` rows now appear only on provider changes.
 - **Engagement gate rework** (after the entry's lived reality): originally
   auto routing engaged on every prompt of any session and used pins to
-  detect foreign manual picks ("stand down until back at base"). Gating it
-  on the *current* model being the auto entry is strictly stronger and
-  simpler: a manual pick IS the stand-down (the session leaves auto's
-  reach; selecting `Auto` again is the re-arm), so no route-base storage
-  and no foreign-switch lattice remains for the model path. The pin
-  record survives with a different job: its storage KEY is the loop's
-  provenance (`route-pin` = a session of the auto loop, `effort-pin` = a
-  plain effort session), and the per-prompt write keys off the outcome's
-  mode (`pair`/`model` → route, `effort` → effort) so the two features
-  compose correctly when both are enabled. `routes.default.enable` defaults to
-  `true` - with nothing to opt out of, registering the picker entry for
-  everyone is the honest expose of the feature (and it cannot interfere
-  with any model the user picks by hand).
-  In the model path the pin lattice code remains reachable only in its
-  benign branches (own switches, or a failed pin read = fail open); the
-  foreign-switch seats are structurally unreachable and fixture-tested
-  as dead ends.
+  detect foreign manual picks ("stand down until back at base"). The pin
+  record now identifies the last placement this plugin routed to. A session
+  sitting on that placement stays routed; a manual pick differs in `to`
+  and stands down, and selecting an entry re-arms. The storage KEY keeps
+  its provenance role (`route-pin` = a session of the auto loop,
+  `effort-pin` = a plain effort session), and the per-prompt write keys off
+  the outcome's mode (`pair`/`model` → route, `effort` → effort) so the two
+  features compose correctly. `routes.default.enable` defaults to `true`.
 
 ## Auto done-check: the unprompted-notice carve-out
 

@@ -134,6 +134,7 @@ describe("statusSections", () => {
         session: {
           model: "opencode-decisions/auto",
           routing: "model + effort",
+          routed: "opencode/gpt-5.4-mini#high",
           entry: "auto",
           entryTitle: "Auto",
           agent: "plan",
@@ -161,7 +162,8 @@ describe("statusSections", () => {
       [],
     )
     expect(text).toContain("session: opencode-decisions/auto · routing model + effort")
-    expect(text).toContain("entry: Auto (auto)")
+    expect(text).toContain("serving: opencode/gpt-5.4-mini#high (Auto)")
+    expect(text).toContain("armed by: Auto (auto)")
     expect(text).toContain("agent: plan · profile plan")
     expect(text).toContain("deployment check:")
     expect(text).toContain("credential: cli-store oauth · expires ")

@@ -1,21 +1,31 @@
 /** @jsxImportSource @opentui/solid */
-// TUI footer marker for jev auto-routing: renders "(auto)" or
-// "(auto-review)" at prompt.footer.status while the session rests on the
-// matching opencode-decisions entry or after the plugin's last grab. The
-// decision is pure (footerAutoLabel in logic.ts); this half only sources the
-// inputs: ui.model.current() for the current selection, and the newest native
-// model-switched message of the session for the placement that went entry ->
-// real model. Reads happen inline so they track in Solid's reactive scope;
-// message-list changes outside the model read refresh on the next render tick.
+// TUI footer marker for jev auto-routing. Routing no longer re-parks at idle,
+// so the session rests on a real model: the concrete model and effort arrive
+// through the server's `route` event and are stored by tui.ts. The native
+// model-switched row remains a fallback for hosts without that event surface.
+// This panel is a pure renderer: it only reads stores, never subscribes.
 import type { JSX } from "@opentui/solid"
 import { footerAutoLabel } from "./logic"
+import { JEV_ROUTE_STORE_KEY } from "./rpc"
 
 export default {
   id: "atvari.jev.tui.footer",
   async setup(context: any) {
+    const routeStore = (context.storage as any).memory(JEV_ROUTE_STORE_KEY, {
+      initial: { sessions: {} },
+    }) as [
+      { sessions?: Record<string, { model: string; variant?: string; entry?: string }> },
+      unknown,
+    ]
     const unslot = context.ui.slot({
       append: "prompt.footer.status",
       render: (input: { sessionID?: string }) => {
+        const routed = input?.sessionID ? routeStore[0]?.sessions?.[input.sessionID] : undefined
+        if (routed?.model) {
+          const id = routed.model.slice(routed.model.indexOf("/") + 1)
+          const variant = routed.variant && routed.variant !== "default" ? `@${routed.variant}` : ""
+          return <text>{`(auto:${id}${variant})`}</text>
+        }
         const current = context.ui.model.current()
         const rows = input?.sessionID ? context.data.session.message.list(input.sessionID) : undefined
         let lastSwitched: { model: any; previous?: any } | undefined

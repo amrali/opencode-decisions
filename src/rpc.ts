@@ -59,6 +59,9 @@ export interface JevStatusSession {
   model: string
   /** "model + effort", "model", "effort only", or "off". */
   routing: string
+  /** Concrete `provider/id#variant` serving the turn when it differs from
+   * the parked entry. UI-only; no transcript row is written for it. */
+  routed?: string
   /** Picker id of the routing entry the session is parked on. */
   entry?: string
   entryTitle?: string
@@ -245,6 +248,7 @@ const methods = {
           properties: {
             model: STRING,
             routing: STRING,
+            routed: STRING,
             entry: STRING,
             entryTitle: STRING,
             agent: STRING,
@@ -376,6 +380,23 @@ const events = {
         preview: STRING,
       },
       required: ["tool", "verdict"],
+      additionalProperties: false,
+    },
+  },
+  /** UI-only signal for the concrete model a routed turn is using. The
+   * session stays on its pick, so native model-switched rows are rare; this
+   * event carries the resolved model and effort to the footer and status.
+   * An empty `model` clears the session's stored view on stand-down. */
+  route: {
+    schema: {
+      type: "object",
+      properties: {
+        sessionID: STRING,
+        model: STRING,
+        variant: STRING,
+        entry: STRING,
+      },
+      required: ["model"],
       additionalProperties: false,
     },
   },
@@ -550,3 +571,12 @@ export interface JevRecentStore {
 }
 
 export const JEV_RECENT_STORE_KEY = "jev-model-recent"
+
+// TUI-local view of the concrete model serving each routed session. Filled by
+// the server's `route` event; the footer reads it instead of native
+// model-switched rows, which now only appear when routing changes provider.
+export interface JevRouteStore {
+  sessions?: Record<string, { model: string; variant?: string; entry?: string }>
+}
+
+export const JEV_ROUTE_STORE_KEY = "jev-routed-model"

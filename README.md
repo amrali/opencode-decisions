@@ -9,8 +9,8 @@ A **decision model** answers typed questions about content with calibrated proba
 | **Screening** | Tool results are checked for junk and prompt injection before they enter context; unsafe content is withheld (fail-closed). `webfetch` and `websearch` by default, every tool optional. | on |
 | **Secret scrubbing** | Known secret formats (`sk-…`, `ghp_…`, PEM keys, JWTs, …) are redacted from tool inputs and prompts - deterministic regex, never a model call. | on |
 | **Judgment tools** | The agent gets `jev_decide`, `jev_judge_many`, and `jev_screen` for verification, ranking, bounded choices, and scoring, with a durable answer cache. | on |
-| **Commands** | `/jev-screen`, `/jev-done-check`, `/jev-compact`, `/jev-approval-stats`, `/jev-models`, the `/jev-audit` panel with every UI-only event, and the `/jev-status` panel. | on |
-| **Model routing** | Before a turn, the decision model picks the model and reasoning effort it runs on. Engages only on the `Auto` or `Auto Review` picker entry; agent profiles tune `plan` and `explore` turns. | Auto and Review on; effort: pair |
+| **Commands** | `/jev-screen`, `/jev-done-check`, `/jev-compact`, `/jev-approval-stats`, `/jev-models`, the `/jev-audit` panel with screen verdicts and judged-event diagnostics, and the `/jev-status` panel. | on |
+| **Model routing** | Before a turn, the decision model picks the model and reasoning effort it runs on. Engages on the `Auto` or `Auto Review` picker entry and stays armed on the resulting pick; agent profiles tune `plan` and `explore` turns. The session keeps the resolved model, which the footer and `/jev-status` show. | Auto and Review on; effort: pair |
 | **Done-check** | At session idle, a completion probe notices if the agent stopped early - capped per user message and per session, silent when the turn is done. | off |
 | **Semantic search** | `jev_find` answers "where is this *discussed*?" - a decision-model cascade over the codebase for questions grep cannot phrase. | on |
 | **Approvals** | Permission requests are vetted (reversible? on-task? harmful?): routine work auto-runs, clearly harmful work is refused, you see only the uncertain middle. | off |

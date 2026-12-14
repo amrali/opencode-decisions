@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@opencode/plugin": "latest",
+    "@opencode/plugin": "2.5.1",
     "fuzzysort": "^4.0.2"
   },
   "peerDependencies": {

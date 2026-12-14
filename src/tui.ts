@@ -42,9 +42,11 @@ import {
   JEV_FAVORITES_STORE_KEY,
   JEV_MODEL_STORE_KEY,
   JEV_RECENT_STORE_KEY,
+  JEV_ROUTE_STORE_KEY,
   type JevFavoritesStore,
   type JevModelStore,
   type JevRecentStore,
+  type JevRouteStore,
 } from "./rpc"
 import { AUDIT_STORE_KEY, appendAudit, auditEntryOf, type AuditEntry, type AuditKind } from "./audit"
 import { STATUS_STORE_KEY, type StatusStore } from "./status"
@@ -236,6 +238,11 @@ export default {
       expanded: Record<string, boolean>
       selected?: string
     }>("jev-audit-view", { initial: { filter: "all", expanded: {} } })
+    // Concrete model/effort of the last routed turn, keyed by session. UI-only
+    // (footer + status): no transcript row is written for a normal route.
+    const routeStore = context.storage.memory<JevRouteStore>(JEV_ROUTE_STORE_KEY, {
+      initial: { sessions: {} },
+    })
     const recordAudit = (kind: AuditKind, data: any): void => {
       const entry = auditEntryOf(kind, data)
       if (!entry) return
@@ -254,6 +261,28 @@ export default {
         recordAudit("screen", data)
         const item = screenEventItemOf(data)
         if (item) showScreenVerdict(item)
+      },
+      route: (data) => {
+        const sid = typeof data?.sessionID === "string" ? data.sessionID : ""
+        if (!sid) return
+        const model = typeof data?.model === "string" ? data.model : ""
+        try {
+          routeStore[1]?.((draft: JevRouteStore) => {
+            const sessions = { ...(draft.sessions ?? {}) }
+            if (!model) delete sessions[sid]
+            else {
+              sessions[sid] = {
+                model,
+                ...(typeof data.variant === "string" ? { variant: data.variant } : {}),
+                ...(typeof data.entry === "string" ? { entry: data.entry } : {}),
+              }
+              // Long-lived TUI processes see many sessions; keep the map bounded.
+              const ids = Object.keys(sessions)
+              for (const old of ids.slice(0, Math.max(0, ids.length - 1000))) delete sessions[old]
+            }
+            draft.sessions = sessions
+          })
+        } catch {}
       },
       error: (data) => {
         recordAudit("error", data)

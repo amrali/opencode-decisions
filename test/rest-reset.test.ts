@@ -1,69 +1,47 @@
-// Runtime regression tests for the idle resting reset (the "sometimes it does
-// not go back to Auto" cluster, 2026-11-18).
+// Runtime regression tests for routing without an idle re-park.
 //
-// The old gate demanded the transcript's newest `model-switched` row match the
-// pin on BOTH ends, so a session with no readable context (or a drifted `from`)
-// was stranded off its entry: routing disengaged, picker showing the real
-// model. This harness is built to be exactly that hostile case - `session.context`
-// always returns [] - so every assertion below fails against the old gate and
-// passes only when provenance comes from the live selection plus a pin every
-// plugin switch records.
-//
-// The judge endpoint fails like a refused port (fast local fetch throw, no
-// network), so routing recovers through the last-resort switch, never a
-// verdict.
+// The session now rests on the model the plugin routed to. Routing stays
+// engaged through pin provenance (`pinOwnPick`), a manual pick stands down,
+// and `experimental.model.resolve` applies a same-provider pick without a
+// switchModel row. The judge endpoint fails like a refused port, so routing
+// recovers through the last-resort switch, never a verdict.
 
 import { afterAll, describe, expect, test } from "bun:test"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 const OFFLINE_FETCH = globalThis.fetch
-globalThis.fetch = (async () => {
+// A test can set a real judged pick; System One answers it while every other
+// endpoint still fails like a refused port.
+let ROUTE_PICK: string | undefined
+globalThis.fetch = (async (url: any, init: any) => {
+  if (ROUTE_PICK && String(url).includes("/systemone")) {
+    return new Response(
+      JSON.stringify({
+        answers: {
+          "deploy-check": { noul: 1 },
+          route: { choice: ROUTE_PICK, confidence: 0.9 },
+        },
+      }),
+      { status: 200 },
+    )
+  }
   throw new Error("fetch failed: ECONNREFUSED")
 }) as unknown as typeof globalThis.fetch
 process.env.OPENCODE_BIN = "/bin/false"
+const SAVED_XDG = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = `/tmp/jev-nostore-${process.pid}`
 
 const AUTO = { providerID: "opencode-decisions", id: "auto" }
 const SESSION = "ses_rest"
-const IDLE = { type: "session.execution.succeeded", data: { sessionID: SESSION } }
 
 function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: boolean } = {}) {
   const calls: Array<{ providerID: string; id: string; variant?: string }> = []
   const store = new Map<string, any>()
   const hooks = new Map<string, (event: any) => Promise<void>>()
+  const events: Array<{ name: string; data: any }> = []
   let currentModel: any = AUTO
-  let subscribeCount = 0
-
-  // One independent stream per subscriber: several features subscribe at once
-  // and must not steal each other's events.
-  type Sub = { queue: any[]; wake?: () => void; closed: boolean }
-  const subs: Sub[] = []
-  const wakeAll = (): void => {
-    for (const sub of subs) {
-      const wake = sub.wake
-      sub.wake = undefined
-      wake?.()
-    }
-  }
-  const endStreams = (): void => {
-    for (const sub of subs) sub.closed = true
-    wakeAll()
-  }
-  async function* newStream(): AsyncGenerator<any> {
-    const sub: Sub = { queue: [], closed: false }
-    subs.push(sub)
-    try {
-      while (true) {
-        while (sub.queue.length > 0) yield sub.queue.shift()
-        if (sub.closed) return
-        await new Promise<void>((resolve) => {
-          sub.wake = resolve
-        })
-      }
-    } finally {
-      const at = subs.indexOf(sub)
-      if (at >= 0) subs.splice(at, 1)
-    }
-  }
 
   const noopEditor = {
     namespace: () => {},
@@ -79,11 +57,13 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
   const ctx: any = {
     options: {
       screen: { enabled: false },
+      // Pin a resolvable judgment ref; other test files may leave JEV_MODEL set.
+      model: "opencode/jev-1.13-free",
       routes: { default: { candidates: opts.candidates ?? ["munito/cheap"] } },
       ...(opts.compaction ? { compaction: { enabled: true } } : {}),
     },
     location: { directory: "/tmp/jev-rest-reset" },
-    app: { version: "0.0.0-test" },
+    app: { version: "2.5.1-test" },
     storage: {
       get: async (key: string) => store.get(key),
       set: async (key: string, value: any) => {
@@ -98,7 +78,7 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
         hooks.set(name, fn)
         return undefined
       },
-      // No transcript rows, ever: the reset must not need one.
+      // No transcript rows: neither the gate nor the resolve hook needs one.
       context: async () => [],
       get: async () => ({ data: { model: currentModel } }),
       switchModel: async (input: any) => {
@@ -128,16 +108,22 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
       get: async () => null,
       list: async () => [],
     },
-    event: {
-      subscribe: async () => {
-        subscribeCount += 1
-        return newStream()
-      },
-      hook: async () => undefined,
-      publish: async () => {},
-    },
+    event: { subscribe: async () => async function* () {}, hook: async () => undefined, publish: async () => {} },
     permission: { hook: async () => undefined, askDecision: async () => null },
-    rpc: { call: async () => null },
+    rpc: {
+      call: async () => null,
+      register: async (_definition: any, methods: any) => {
+        // The RPC surface here exists to capture UI-only route events.
+        void methods
+        return {
+          events: {
+            emit: async (name: string, data: any) => {
+              events.push({ name, data })
+            },
+          },
+        }
+      },
+    },
   }
 
   return {
@@ -148,16 +134,17 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
     setModel: (model: any) => {
       currentModel = model
     },
-    subscribeCount: () => subscribeCount,
-    push: (event: any) => {
-      for (const sub of subs) sub.queue.push(event)
-      wakeAll()
-    },
-    endStreams,
+    hasHook: (name: string) => hooks.has(name),
+    events,
     firePrompt: async (text: string) => {
       const hook = hooks.get("prompt")
       if (!hook) throw new Error("prompt hook was not registered")
       await hook({ sessionID: SESSION, prompt: { text } })
+    },
+    fireResolve: async (event: any) => {
+      const hook = hooks.get("experimental.model.resolve")
+      if (!hook) throw new Error("model.resolve hook was not registered")
+      await hook(event)
     },
     fireCompaction: async (event: any) => {
       const hook = hooks.get("compaction")
@@ -179,39 +166,23 @@ async function boot(opts: Parameters<typeof makeHost>[0] = {}) {
         stop()
       } catch {}
     }
-    host.endStreams()
   })
   return host
 }
-
-const waitFor = async (predicate: () => boolean, ms = 3_000): Promise<boolean> => {
-  const deadline = Date.now() + ms
-  while (Date.now() < deadline) {
-    if (predicate()) return true
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  }
-  return predicate()
-}
-
-// Back at the resting point: on the entry AND re-pinned to it. Waiting on the
-// pin as well as the model means the next step never races the reset's
-// storage write.
-const atRest = (host: ReturnType<typeof makeHost>): boolean =>
-  host.model().id === "auto" && host.store.get(`route-pin/${SESSION}`)?.to?.id === "auto"
 
 afterAll(() => {
   for (const stop of cleanups) stop()
   globalThis.fetch = OFFLINE_FETCH
   delete process.env.OPENCODE_BIN
+  if (SAVED_XDG === undefined) delete process.env.XDG_DATA_HOME
+  else process.env.XDG_DATA_HOME = SAVED_XDG
 })
 
-describe("idle resting reset", () => {
-  test("a routed session pulls back to its entry with no model-switched row at all", async () => {
+describe("rest on the routed pick", () => {
+  test("a routed session stays on its pick; no idle reset", async () => {
     const host = await boot()
 
     await host.firePrompt("fix the failing test")
-    // The judge is unreachable, so the last resort moved the session off the
-    // entry onto its pool candidate - and pinned that exit.
     expect(host.calls).toEqual([{ providerID: "munito", id: "cheap" }])
     expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
     expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
@@ -219,92 +190,133 @@ describe("idle resting reset", () => {
       entry: { providerID: "opencode-decisions", modelID: "auto" },
     })
 
-    host.push(IDLE)
-    expect(await waitFor(() => atRest(host))).toBe(true)
-    expect(host.calls[host.calls.length - 1]).toMatchObject({ providerID: "opencode-decisions", id: "auto" })
+    // session.idle no longer pulls the session back to the pseudo entry.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(host.calls).toHaveLength(1)
+    expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
   })
 
-  test("the pre-judge emergency exit records its own pin, so the next reset still finds the pick", async () => {
+  test("the next prompt re-routes from the pinned pick without re-switching the same model", async () => {
     const host = await boot()
 
     await host.firePrompt("first prompt")
     expect(host.model().id).toBe("cheap")
-    host.push(IDLE)
-    expect(await waitFor(() => atRest(host))).toBe(true)
+    const before = host.calls.length
 
-    // Back on the entry, the turn is admitted and the fail-safe moves it off
-    // before judging, pinning that exit through the shared helper. The reset
-    // has to accept that pin with no transcript row to corroborate it: the old
-    // two-sided row match skipped here (no row at all in this harness) and the
-    // session stayed off Auto for good.
     await host.firePrompt("second prompt")
+    expect(host.calls).toHaveLength(before)
     expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
-    expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
-      to: { providerID: "munito", id: "cheap" },
-      entry: { providerID: "opencode-decisions", modelID: "auto" },
-    })
-
-    host.push(IDLE)
-    expect(await waitFor(() => atRest(host))).toBe(true)
   })
 
-  test("the compaction wake's exit pins the pick, so the reset still re-parks", async () => {
-    const host = await boot({ compaction: true })
+  test("the resolve hook applies a same-provider pick without a switchModel row", async () => {
+    const host = await boot()
+    expect(host.hasHook("experimental.model.resolve")).toBe(true)
 
     await host.firePrompt("first prompt")
-    expect(host.model().id).toBe("cheap")
-    host.push(IDLE)
-    expect(await waitFor(() => atRest(host))).toBe(true)
+    expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+    const before = host.calls.length
 
-    // A compaction fires while the session rests on the entry: the hook steps
-    // it off first (the summarizer would otherwise ride the pseudo-model), and
-    // that exit is the switch that used to record no pin of its own. The next
-    // reset then had nothing naming the pick to prove against.
+    // Pin a different model in the same provider as owned by this plugin, then
+    // resolve a turn that still reports the older model.
+    host.store.set(`route-pin/${SESSION}`, { to: { providerID: "munito", id: "other" } })
+    const event: any = { sessionID: SESSION, kind: "primary", model: { providerID: "munito", id: "other" } }
+    await host.fireResolve(event)
+
+    expect(event.model).toMatchObject({ providerID: "munito", id: "cheap" })
+    expect(host.calls).toHaveLength(before)
+  })
+
+  test("a judged same-provider pick applies through the resolve hook, without a switch row", async () => {
+    // The stub must answer setup's availability ping too: a fault there fails
+    // every later judged call closed. A fake CLI supplies the judgment key.
+    const cliDir = mkdtempSync(join(tmpdir(), "jev-judge-cli-"))
+    const cliBin = join(cliDir, "opencode")
+    writeFileSync(
+      cliBin,
+      `#!/bin/sh\nprintf '%s' '[{"integrationID":"opencode","active":true,"value":{"type":"key","key":"test-key"}}]'\n`,
+    )
+    chmodSync(cliBin, 0o755)
+    const savedBin = process.env.OPENCODE_BIN
+    const savedXdg = process.env.XDG_DATA_HOME
+    process.env.OPENCODE_BIN = cliBin
+    // A fresh store avoids the dead-store mark left by the offline boots.
+    process.env.XDG_DATA_HOME = cliDir
+    ROUTE_PICK = "munito/fast#default"
+    try {
+      const host = await boot({
+        candidates: ["munito/cheap", "munito/fast"],
+        catalog: [
+          { providerID: "munito", id: "cheap", variants: [] },
+          { providerID: "munito", id: "fast", variants: [] },
+        ],
+      })
+      // Resting on our own pick: the judge picks another model of that provider.
+      host.setModel({ providerID: "munito", id: "cheap" })
+      host.store.set(`route-pin/${SESSION}`, {
+        to: { providerID: "munito", id: "cheap" },
+        from: { providerID: "munito", id: "cheap" },
+        entry: { providerID: "opencode-decisions", modelID: "auto" },
+      })
+      await host.firePrompt("route this turn")
+      expect(host.calls).toHaveLength(0)
+      expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+
+      const event: any = {
+        sessionID: SESSION,
+        kind: "primary",
+        model: { providerID: "munito", id: "cheap" },
+      }
+      await host.fireResolve(event)
+      expect(event.model).toMatchObject({ providerID: "munito", id: "fast" })
+      expect(host.events.filter((e) => e.name === "route").some((e) => e.data.model === "munito/fast")).toBe(true)
+    } finally {
+      ROUTE_PICK = undefined
+      if (savedBin === undefined) delete process.env.OPENCODE_BIN
+      else process.env.OPENCODE_BIN = savedBin
+      if (savedXdg === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = savedXdg
+      rmSync(cliDir, { recursive: true, force: true })
+    }
+  })
+
+  test("the resolve hook leaves a manual pick and a cross-provider model alone", async () => {
+    const host = await boot()
+    await host.firePrompt("first prompt")
+
+    const manual: any = { sessionID: SESSION, kind: "primary", model: { providerID: "zeta", id: "flagship" } }
+    await host.fireResolve(manual)
+    expect(manual.model).toMatchObject({ providerID: "zeta", id: "flagship" })
+
+    host.store.set(`route-pin/${SESSION}`, { to: manual.model })
+    const foreign: any = { sessionID: SESSION, kind: "primary", model: { providerID: "zeta", id: "flagship" } }
+    await host.fireResolve(foreign)
+    expect(foreign.model).toMatchObject({ providerID: "zeta", id: "flagship" })
+  })
+
+  test("a manual pick stands down on the next prompt", async () => {
+    const host = await boot()
+    await host.firePrompt("first prompt")
+
+    host.setModel({ providerID: "zeta", id: "flagship" })
+    const before = host.calls.length
+    await host.firePrompt("second prompt")
+    expect(host.calls).toHaveLength(before)
+    expect(host.model()).toMatchObject({ providerID: "zeta", id: "flagship" })
+  })
+
+  test("a compaction wake on the entry still exits before the summarizer runs", async () => {
+    const host = await boot({ compaction: true })
+    host.store.set(`route-pin/${SESSION}`, {
+      to: AUTO,
+      from: { providerID: "munito", id: "cheap" },
+      entry: AUTO,
+    })
+    host.store.set("route-pool/opencode-decisions/auto", ["munito/cheap"])
     await host.fireCompaction({ sessionID: SESSION, messages: [] })
     expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
     expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
       to: { providerID: "munito", id: "cheap" },
       entry: { providerID: "opencode-decisions", modelID: "auto" },
     })
-
-    host.push(IDLE)
-    expect(await waitFor(() => atRest(host))).toBe(true)
   })
-
-  test("a manual pick still stands down and is never pulled back", async () => {
-    const host = await boot()
-
-    await host.firePrompt("first prompt")
-    expect(host.model().id).toBe("cheap")
-    host.push(IDLE)
-    expect(await waitFor(() => atRest(host))).toBe(true)
-
-    // The user picks a model of their own; the plugin's pin still names Auto
-    // as its target, so the live selection is NOT the pin's own pick.
-    const before = host.calls.length
-    host.setModel({ providerID: "zeta", id: "flagship" })
-    host.push(IDLE)
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(host.calls.length).toBe(before)
-    expect(host.model()).toMatchObject({ providerID: "zeta", id: "flagship" })
-  })
-
-  test("the idle subscription reattaches after its stream ends", async () => {
-    const host = await boot()
-
-    await host.firePrompt("first prompt")
-    expect(host.model().id).toBe("cheap")
-    // Other features (credential events) subscribe too; only the delta from
-    // ending the streams matters here.
-    const baseline = host.subscribeCount()
-    expect(baseline).toBeGreaterThan(0)
-
-    // A restart or transient error used to end the stream for good, taking the
-    // reset down with it for the rest of the process lifetime.
-    host.endStreams()
-    expect(await waitFor(() => host.subscribeCount() >= baseline + 1, 12_000)).toBe(true)
-
-    host.push(IDLE)
-    expect(await waitFor(() => host.model().id === "auto", 5_000)).toBe(true)
-  }, 20_000)
 })

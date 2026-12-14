@@ -180,9 +180,13 @@ export function statusSections(
       text: `session: ${status.session.model} · routing ${status.session.routing}`,
       muted: true,
     })
+    if (status.session.routed) {
+      const label = status.session.entryTitle ?? status.session.entry ?? "auto"
+      current.push({ text: `  serving: ${status.session.routed} (${label})`, muted: true })
+    }
     if (status.session.entry) {
       const title = status.session.entryTitle ? `${status.session.entryTitle} (${status.session.entry})` : status.session.entry
-      current.push({ text: `  entry: ${title}`, muted: true })
+      current.push({ text: `  armed by: ${title}`, muted: true })
     }
     const agent = [status.session.agent, status.session.profile ? `profile ${status.session.profile}` : ""]
       .filter(Boolean)

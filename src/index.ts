@@ -139,7 +139,6 @@ import {
   emergencyRealModel,
   entryExitPin,
   pinOwnPick,
-  pinVariantDrift,
   effortRoutingEnabled,
   anyProfileEffortAlways,
   effectiveEffortMode,
@@ -370,12 +369,22 @@ function rememberAuth(auth: AuthProvenance): void {
 // is the resolved chain's (single "opencode" Console integration for the
 // Console providers; the provider's own id for host-registered providers).
 const CLI_CREDENTIALS: Record<string, Credential | undefined> = {}
-const CLI_CREDENTIALS_DEAD: Record<string, boolean> = {}
+const CLI_CREDENTIALS_DIR: Record<string, string | undefined> = {}
+// A dead store is only dead for its data dir: the db location can change with
+// XDG_DATA_HOME (tests, alternate installs, a CLI migration), and a stale
+// "dead" mark must not hide a credential that is now readable.
+const CLI_CREDENTIALS_DEAD: Record<string, string | undefined> = {}
 
 async function loadCliStoreCredential(integration: string): Promise<Credential | undefined> {
+  const dataDir = process.env.XDG_DATA_HOME ?? ""
   const cached = CLI_CREDENTIALS[integration]
-  if (cached) return cached
-  if (CLI_CREDENTIALS_DEAD[integration]) return undefined
+  if (cached && CLI_CREDENTIALS_DIR[integration] === dataDir) return cached
+  if (cached) {
+    // A credential cached from another store must not be reused here.
+    delete CLI_CREDENTIALS[integration]
+    delete CLI_CREDENTIALS_DIR[integration]
+  }
+  if (integration in CLI_CREDENTIALS_DEAD && CLI_CREDENTIALS_DEAD[integration] === dataDir) return undefined
   // Channel 1: the CLI's own store export. Candidate binaries are tried in
   // order and none short-circuits the loop: different installed builds can
   // read different store shows, and one binary refusing (a wrapped build
@@ -397,6 +406,10 @@ async function loadCliStoreCredential(integration: string): Promise<Credential |
           ...(meta?.type ? { type: meta.type } : {}),
           ...(meta?.expiresAt ? { expiresAt: meta.expiresAt } : {}),
         }
+        CLI_CREDENTIALS_DIR[integration] = dataDir
+        // A dead mark from another data dir must not survive this success:
+        // switching back to that dir later would skip a now-live store.
+        delete CLI_CREDENTIALS_DEAD[integration]
         return CLI_CREDENTIALS[integration]
       }
       // the CLI ran, but yields no usable entry for this integration -
@@ -419,16 +432,19 @@ async function loadCliStoreCredential(integration: string): Promise<Credential |
         type: found.type,
         ...(found.expiresAt ? { expiresAt: found.expiresAt } : {}),
       }
+      CLI_CREDENTIALS_DIR[integration] = dataDir
+      delete CLI_CREDENTIALS_DEAD[integration]
       return CLI_CREDENTIALS[integration]
     }
   }
-  CLI_CREDENTIALS_DEAD[integration] = true
+  CLI_CREDENTIALS_DEAD[integration] = dataDir
   return undefined
 }
 
 function invalidateCliStoreCredential(integration: string): void {
   CLI_CREDENTIALS[integration] = undefined
-  CLI_CREDENTIALS_DEAD[integration] = false
+  delete CLI_CREDENTIALS_DIR[integration]
+  delete CLI_CREDENTIALS_DEAD[integration]
 }
 
 /** The host's `credential.updated` / `credential.switched` events mean a login
@@ -436,6 +452,7 @@ function invalidateCliStoreCredential(integration: string): void {
  * keep serving the old credential until a 401 forced a re-read. */
 function clearCliStoreCredentials(): void {
   for (const integration of Object.keys(CLI_CREDENTIALS)) delete CLI_CREDENTIALS[integration]
+  for (const integration of Object.keys(CLI_CREDENTIALS_DIR)) delete CLI_CREDENTIALS_DIR[integration]
   for (const integration of Object.keys(CLI_CREDENTIALS_DEAD)) delete CLI_CREDENTIALS_DEAD[integration]
 }
 
@@ -2465,6 +2482,14 @@ export default Plugin.define({
     // Usable pool keys per auto entry, recorded by the prompt hook. The
     // history restores (emergency move, wake) may only target these models.
     const routePoolKeys = new Map<string, Set<string>>()
+    // Last real (model, variant) this plugin routed each session to. The
+    // prompt hook writes it; `experimental.model.resolve` reads it to apply a
+    // same-provider pick without a `switchModel` row. Host-free, process-local:
+    // a reload stands down rather than replaying a stale pick.
+    const routePickCache = new Map<string, { providerID: string; modelID: string; variant?: string }>()
+    // Set when the host accepts the resolve hook. Same-provider picks skip
+    // switchModel only on hosts that can apply them without a session change.
+    let resolveHookActive = false
     // Routing shares HOST_PROVIDER_GATE with decision models: both read the
     // same allowlist the host applies to normal models.
     // A kind's built-in cut comes from that kind's built-in entry, so inlining
@@ -2513,8 +2538,8 @@ export default Plugin.define({
     // the user can select in the TUI picker (the built-ins keep the ids "auto"
     // and "auto-review"). The plugin is its only controller: while the session
     // is parked on the entry, jev routes each turn to a real (model, level)
-    // pair, and at idle the session is pulled back to the entry so the picker
-    // keeps showing it. Each entry's fallback ("provider/model") is switched to
+    // pair and the session rests on that pick (no idle re-park). Each entry's
+    // fallback ("provider/model") is switched to
     // when a turn on that entry cannot be routed (judge failure, no options)
     // so the pseudo-model is
     // never actually invoked - set it to a local default-capable model.
@@ -2650,6 +2675,21 @@ export default Plugin.define({
       } catch {
         return false
       }
+    }
+
+    // UI-only route signal for the concrete model serving a routed turn. An
+    // empty model clears the session's stored view (stand-down or manual pick).
+    const emitRoute = (
+      sessionID: string,
+      ref?: { providerID: string; modelID: string; variant?: string },
+      entry?: { providerID: string; modelID: string },
+    ): void => {
+      emitJevEvent("route", {
+        sessionID,
+        model: ref ? `${ref.providerID}/${ref.modelID}` : "",
+        ...(ref?.variant && ref.variant !== "default" ? { variant: ref.variant } : {}),
+        ...(entry ? { entry: `${entry.providerID}/${entry.modelID}` } : {}),
+      })
     }
 
     // A degraded-but-working source (e.g. the Go limits page) toasts at
@@ -3126,14 +3166,41 @@ export default Plugin.define({
                   )
                   const model = info?.model
                   if (model?.providerID && model?.id) {
-                    const entry = pseudoEntryFor(routeEntries, model)
+                    const currentRef = {
+                      providerID: model.providerID,
+                      modelID: model.id,
+                      variant: typeof model.variant === "string" ? model.variant : "default",
+                    }
+                    const atEntry = pseudoEntryFor(routeEntries, model)
+                    let pin: any
+                    try {
+                      pin =
+                        routeEntries.length > 0
+                          ? ((await (ctx as any).storage.get(`route-pin/${sessionID}`)) ??
+                            (await (ctx as any).storage.get(`effort-pin/${sessionID}`)))
+                          : await (ctx as any).storage.get(`effort-pin/${sessionID}`)
+                    } catch {}
+                    const onPick = pinOwnPick(currentRef, pin)
+                    const entry =
+                      atEntry ??
+                      (onPick ? (pseudoEntryOfRef(routeEntries, pin?.entry ?? pin?.from) ?? undefined) : undefined)
                     const agentID = [info?.agent, SESSION_AGENTS.get(sessionID)].find(
                       (value): value is string => typeof value === "string" && value.trim() !== "",
                     )?.trim()
                     const profile = agentID ? agentProfiles.get(agentID) : undefined
                     if (profile?.minContext) agentFloor = profile.minContext
                     const resolvedMode = effectiveEffortMode(effortMode, profile ?? null)
-                    const routing = entry
+                    const refText = (ref: any): string =>
+                      `${ref?.providerID}/${ref?.modelID ?? ref?.id}${ref?.variant && ref.variant !== "default" ? `#${ref.variant}` : ""}`
+                    // The pin survives a reload, the process-local cache does
+                    // not. A same-provider pick whose pin names the selection
+                    // still counts as routed even with an empty cache.
+                    const cached = routePickCache.get(sessionID)
+                    const serving = atEntry
+                      ? cached
+                      : cached ?? (onPick && refText(pin?.to) !== refText(currentRef) ? pin.to : undefined)
+                    const routed = serving ? refText(serving) : undefined
+                    const routing = entry || onPick
                       ? effortRoutingEnabled(resolvedMode, true)
                         ? "model + effort"
                         : "model"
@@ -3143,6 +3210,7 @@ export default Plugin.define({
                     session = {
                       model: `${model.providerID}/${model.id}`,
                       routing,
+                      ...(routed && routed !== refText(currentRef) ? { routed } : {}),
                       ...(entry ? { entry: entry.modelID, entryTitle: entry.title } : {}),
                       ...(agentID ? { agent: agentID } : {}),
                       ...(profile ? { profile: profile.id } : {}),
@@ -3291,21 +3359,6 @@ export default Plugin.define({
           console.error("[jev] prompt scrub failed (proceding unscrubbed):", err)
         }
       })
-    }
-
-    // Resting-reset skips are worth a line only when a pin exists: a routed
-    // session that did not pull back to its entry is the "stuck on the last
-    // pick" state (routing disengaged, picker showing the real model), while
-    // untouched sessions have no pin and stay silent. Rate-limited per session
-    // so one stuck session cannot flood the log, and shared by the idle reset
-    // and the prompt-time stranded check below.
-    const restSkipAt = new Map<string, number>()
-    const noteRestSkip = (sessionID: string, reason: string): void => {
-      const now = Date.now()
-      const at = restSkipAt.get(sessionID) ?? 0
-      if (now - at < 60_000) return
-      restSkipAt.set(sessionID, now)
-      console.log(`[jev] rest: ${sessionID} did not reset (${reason})`)
     }
 
     // -- auto: the opencode-decisions/auto entries + per-turn routing --
@@ -3690,49 +3743,43 @@ export default Plugin.define({
             }
             return
           }
-          // The auto model feature engages only where the user parked the
-          // session on one of the plugin's entries. On any real model it must
-          // not touch the turn at all unless `effort.mode: "always"` - the
-          // manual pick IS the stand-down, no pin bookkeeping needed.
-          const entry = pseudoEntryFor(routeEntries, model)
-          const atAutoEntry = !!entry
-          // Stranded-loop check (log-only): a routed session admitted while it
-          // sits on its own pinned pick means the idle resting reset never ran
-          // (dead event stream, failed switch) - until the session is back on
-          // its entry, routing stays disengaged. The end of this turn re-parks
-          // it once the reset runs again. A mid-turn admission (a queued
-          // prompt) is expected to sit on the pick, so busy sessions stay
-          // quiet. `time.busy` is a timestamp while an execution runs (some
-          // hosts carry a boolean), so any truthy value means mid-turn.
-          if (!atAutoEntry && routeEntries.length > 0 && !session?.time?.busy) {
-            try {
-              const pin = await (ctx as any).storage.get(`route-pin/${String(event.sessionID)}`)
-              if (
-                pinOwnPick(
-                  {
-                    providerID: model.providerID,
-                    modelID: model.id,
-                    variant: typeof model.variant === "string" ? model.variant : undefined,
-                  },
-                  pin,
-                )
-              ) {
-                noteRestSkip(String(event.sessionID), "idle reset never ran - still on the pinned pick")
-              }
-            } catch {}
-          }
-          const resolvedEffortMode = effectiveEffortMode(effortMode, agentProfile)
-          if (!atAutoEntry && resolvedEffortMode !== "always") return
-          // Entries pair model and effort by default; `"always"` also routes
-          // a hand-picked model's effort, and `"off"` keeps entries
-          // model-only. An agent profile can override the global mode.
-          const effortEnabled = effortRoutingEnabled(resolvedEffortMode, atAutoEntry)
-
+          // Routing engages on an entry, or on the real pick this plugin last
+          // routed to. There is no idle re-park any more: staying on the pick
+          // is the resting state, and the pin's `to` is the provenance that
+          // distinguishes it from a manual model pick (which stands down).
+          // Selecting an entry again re-arms. `effort.mode: "always"` still
+          // routes the effort variant of a hand-picked model.
+          const entryAtSelection = pseudoEntryFor(routeEntries, model)
+          const atAutoEntry = !!entryAtSelection
           const currentRef = {
             providerID: model.providerID,
             modelID: model.id,
             variant: typeof model.variant === "string" ? model.variant : "default",
           }
+          let pin: any
+          try {
+            pin = routeEntries.length > 0
+              ? ((await (ctx as any).storage.get(`route-pin/${String(event.sessionID)}`)) ??
+                (await (ctx as any).storage.get(`effort-pin/${String(event.sessionID)}`)))
+              : (await (ctx as any).storage.get(`effort-pin/${String(event.sessionID)}`))
+          } catch {}
+          const onPinnedPick = !atAutoEntry && pinOwnPick(currentRef, pin)
+          const pinnedEntry = !atAutoEntry
+            ? (pseudoEntryOfRef(routeEntries, pin?.entry ?? pin?.from) ?? undefined)
+            : undefined
+          const entry = entryAtSelection ?? pinnedEntry ?? null
+          const engaged = atAutoEntry || onPinnedPick
+          const resolvedEffortMode = effectiveEffortMode(effortMode, agentProfile)
+          if (!engaged) {
+            // A manual pick invalidates the last routed pick even when
+            // `always` still routes that hand-picked model's effort.
+            routePickCache.delete(String(event.sessionID))
+            if (resolvedEffortMode !== "always") return
+          }
+          // Entries pair model and effort by default; `"always"` also routes
+          // a hand-picked model's effort, and `"off"` keeps entries
+          // model-only. An agent profile can override the global mode.
+          const effortEnabled = effortRoutingEnabled(resolvedEffortMode, engaged)
 
           // The whole pool the judge may pick from: explicit candidates first,
           // then sourced ones. Kept outside the auto-entry block so the
@@ -3740,7 +3787,7 @@ export default Plugin.define({
           let candidatePool: Candidate[] = entry?.candidates ?? []
           let fallbackForEntry: Candidate | null = entry?.fallback ?? null
           const usableCandidates: Candidate[] = []
-          if (atAutoEntry && entry) {
+          if (engaged && entry) {
             // Providers activate asynchronously; the registry is complete
             // only after setup, so candidates are validated against a fresh
             // read on every prompt rather than the startup snapshot.
@@ -3867,21 +3914,13 @@ export default Plugin.define({
             }
           }
 
-          // Manual picks of a real model never reach this handler (the gate
-          // above returns first), so no pin stand-down is needed here: the pin
-          // read only feeds routeTurn's bookkeeping - it records whose switch
-          // it was for the idle resting reset.
+          // The pin records the last placement this plugin routed to. It feeds
+          // routeTurn's bookkeeping and the ownership check in the resolve
+          // hook; a manual pick has no matching pin and stands down.
           const rows: any[] = contextRows(
             await (ctx as any).session.context({ sessionID: event.sessionID }).catch(() => []),
           )
           const last = latestSwitch(rows)
-          let pin: any
-          try {
-            pin = routeEntries.length > 0
-              ? ((await (ctx as any).storage.get(`route-pin/${String(event.sessionID)}`)) ??
-                (await (ctx as any).storage.get(`effort-pin/${String(event.sessionID)}`)))
-              : (await (ctx as any).storage.get(`effort-pin/${String(event.sessionID)}`))
-          } catch {}
 
           // Fail-safe BEFORE any judging: a session parked on an entry must
           // never execute a turn on it. Synthetic wakes bypass this hook
@@ -3889,8 +3928,8 @@ export default Plugin.define({
           // leaves no pick - observed as empty assistant rows riding the
           // pseudo-model. Drop the session onto the last real model it ran
           // (the pin's parked-from ref, else the newest model-switched row)
-          // right away; the judge below still refines the pick and the idle
-          // resting reset re-parks afterwards.
+          // right away; the judge below still refines the pick. There is no
+          // idle re-park: the real pick is the resting state.
           let parkedEntry = atAutoEntry
           if (parkedEntry && entry) {
             const emergency = emergencyRealModel(
@@ -3933,7 +3972,7 @@ export default Plugin.define({
           const outcome: any = await routeTurn(
             {
               effort: effortEnabled,
-              model: atAutoEntry && usableCandidates.length > 0,
+              model: engaged && !!entry && usableCandidates.length > 0,
               candidates: usableCandidates,
               effortMinConfidence,
               modelMinConfidence: entry?.minConfidence ?? 0.45,
@@ -3944,8 +3983,14 @@ export default Plugin.define({
               levelsFor,
               lastSwitch: last ?? null,
               pin: pin ?? null,
-              autoEntry: entry ?? null,
-              base: entry ? { providerID: entry.providerID, modelID: entry.modelID } : null,
+              // Only a session actually sitting on an entry is in auto mode.
+              // On a pinned pick the base is the current real model, so the
+              // judge can keep it and pair options include a "stay" choice.
+              autoEntry: atAutoEntry ? entry : null,
+              base:
+                atAutoEntry && entry
+                  ? { providerID: entry.providerID, modelID: entry.modelID }
+                  : null,
               review: entry?.review === true,
               profile: agentProfile,
               // Transcript tail so the judge weighs the turn's actual work
@@ -4083,6 +4128,8 @@ export default Plugin.define({
           const mode: string = outcome?.mode ?? "off"
           const key = String(event.sessionID)
           if (mode === "stand") {
+            routePickCache.delete(key)
+            emitRoute(key)
             const picked = String(outcome.pickedLabel ?? "")
             if (foreignSwitch.get(key) !== picked) {
               foreignSwitch.set(key, picked)
@@ -4113,53 +4160,70 @@ export default Plugin.define({
           }
 
           if (outcome?.switchTo) {
-            // A switch can fail while the provider registry is still waking
-            // up (the candidate resolved on a later read, the host has not
-            // registered it for switching). Never leave an auto-entry turn on
-            // the dead pseudo-model: fall through the remaining usable
-            // candidates before giving up.
-            const targets: Array<{ providerID: string; modelID: string; variant?: string }> = [
-              outcome.switchTo,
-            ]
-            if (atAutoEntry) {
-              const chosen = `${outcome.switchTo.providerID}/${outcome.switchTo.modelID}`
-              for (const candidate of usableCandidates) {
-                if (candidateKey(candidate) === chosen) continue
-                targets.push({ providerID: candidate.providerID, modelID: candidate.modelID })
-              }
-            }
+            // A same-provider pick is applied per request by the resolve hook:
+            // switchModel would add a row without changing what the turn runs.
+            // The pin still names the session's selection so ownership checks
+            // keep passing while the cached pick differs from it.
+            const viaResolve =
+              resolveHookActive &&
+              outcome.switchTo.providerID === currentRef.providerID &&
+              !pseudoEntryOfRef(routeEntries, currentRef)
             let applied = false
-            for (const target of targets) {
-              try {
-                await (ctx as any).session.switchModel({
-                  sessionID: event.sessionID,
-                  model: {
-                    providerID: target.providerID,
-                    id: target.modelID,
-                    ...(target.variant && target.variant !== "default" ? { variant: target.variant } : {}),
-                  },
-                })
-                if (target !== outcome.switchTo) {
-                  console.error(
-                    `[jev] route: switch to ${outcome.switchTo.providerID}/${outcome.switchTo.modelID} failed - using ${target.providerID}/${target.modelID}`,
-                  )
-                  outcome.switchTo = target
-                  outcome.recordPin = { to: toRef(target), from: toRef(currentRef) }
+            if (viaResolve) {
+              applied = true
+              outcome.recordPin = {
+                to: toRef(currentRef),
+                from: toRef(currentRef),
+                ...(entry ? { entry: { providerID: entry.providerID, modelID: entry.modelID } } : {}),
+              }
+            } else {
+              // A switch can fail while the provider registry is still waking
+              // up (the candidate resolved on a later read, the host has not
+              // registered it for switching). Never leave an auto-entry turn on
+              // the dead pseudo-model: fall through the remaining usable
+              // candidates before giving up.
+              const targets: Array<{ providerID: string; modelID: string; variant?: string }> = [
+                outcome.switchTo,
+              ]
+              if (atAutoEntry) {
+                const chosen = `${outcome.switchTo.providerID}/${outcome.switchTo.modelID}`
+                for (const candidate of usableCandidates) {
+                  if (candidateKey(candidate) === chosen) continue
+                  targets.push({ providerID: candidate.providerID, modelID: candidate.modelID })
                 }
-                applied = true
-                break
-              } catch (err: any) {
-                console.error(
-                  `[jev] route: switch to ${target.providerID}/${target.modelID} failed (${String(err?.message ?? err)})`,
-                )
+              }
+              for (const target of targets) {
+                try {
+                  await (ctx as any).session.switchModel({
+                    sessionID: event.sessionID,
+                    model: {
+                      providerID: target.providerID,
+                      id: target.modelID,
+                      ...(target.variant && target.variant !== "default" ? { variant: target.variant } : {}),
+                    },
+                  })
+                  if (target !== outcome.switchTo) {
+                    console.error(
+                      `[jev] route: switch to ${outcome.switchTo.providerID}/${outcome.switchTo.modelID} failed - using ${target.providerID}/${target.modelID}`,
+                    )
+                    outcome.switchTo = target
+                    outcome.recordPin = { to: toRef(target), from: toRef(currentRef) }
+                  }
+                  applied = true
+                  break
+                } catch (err: any) {
+                  console.error(
+                    `[jev] route: switch to ${target.providerID}/${target.modelID} failed (${String(err?.message ?? err)})`,
+                  )
+                }
               }
             }
             if (applied && outcome.recordPin) {
               try {
                 // Key reflects the turn's actual mode, not a global flag:
                 // both auto routing and plain effort-auto can be on, and the
-                // resting reset reads the provenance back (route = a session
-                // of the auto loop, effort = a default-variant session).
+                // resolve hook reads the provenance back (route = a session
+                // of the auto loop, effort = a variant-only session).
                 const pinKey =
                   outcome.mode === "pair" || outcome.mode === "model" ? "route-pin" : "effort-pin"
                 if (pinKey === "route-pin" && entry) {
@@ -4169,11 +4233,88 @@ export default Plugin.define({
               } catch {}
             }
           }
+
+          // Cache the turn's real placement for `experimental.model.resolve`.
+          // A manual pick ("stand") or a no-op ("off") must not be recorded as
+          // ours: the hook checks pin ownership before applying anything.
+          if (engaged && outcome && ["pair", "model", "effort"].includes(outcome.mode)) {
+            const applied: any = outcome.switchTo ?? currentRef
+            if (applied?.providerID && applied?.modelID && !pseudoEntryOfRef(routeEntries, applied)) {
+              const cacheKey = String(event.sessionID)
+              if (routePickCache.size > 1000) routePickCache.clear()
+              routePickCache.set(cacheKey, {
+                providerID: applied.providerID,
+                modelID: applied.modelID,
+                ...(applied.variant && applied.variant !== "default" ? { variant: applied.variant } : {}),
+              })
+              // Native switch rows are rare now: same-provider picks never
+              // switch, so the footer/status learn the placement here.
+              emitRoute(cacheKey, applied, entry ?? undefined)
+            }
+          }
         } catch (err: any) {
           await surfaceJev(err?.message, event?.sessionID)
           console.error(`[jev] route: skipped for this prompt (${String(err?.message ?? err)})`)
         }
       })
+
+      // Apply the last routed pick to same-provider requests without a
+      // switchModel row. The host rejects cross-provider targets (verified on
+      // 2.5.1), so the prompt hook still switches when the provider changes;
+      // the provider check here leaves that path untouched. A missing or
+      // foreign pick is a no-op: the turn runs on its current real model.
+      if (typeof (ctx as any).session?.hook === "function") {
+        try {
+          await (ctx as any).session.hook("experimental.model.resolve", async (event: any) => {
+            try {
+              const sid = String(event?.sessionID ?? "")
+              if (!sid || event?.kind === "title") return
+              const pick = routePickCache.get(sid)
+              if (!pick) return
+              const current = event.model
+              if (current?.providerID !== pick.providerID) return
+              if (pseudoEntryOfRef(routeEntries, current)) return
+              const currentRef: any = {
+                providerID: current.providerID,
+                modelID: current.id ?? current.modelID,
+                variant: current.variant,
+              }
+              let pin: any
+              try {
+                pin =
+                  (await (ctx as any).storage.get(`route-pin/${sid}`)) ??
+                  (await (ctx as any).storage.get(`effort-pin/${sid}`))
+              } catch {}
+              // Never override a manual pick, even when it shares the cached
+              // provider: the pin's `to` is the ownership record.
+              if (!pinOwnPick(currentRef, pin)) return
+              const next: any = {
+                providerID: pick.providerID,
+                id: pick.modelID,
+                ...(pick.variant && pick.variant !== "default" ? { variant: pick.variant } : {}),
+              }
+              // The route is applied even when it resolves to the current
+              // model: report it before the no-op return so the footer still
+              // names the serving model.
+              emitRoute(sid, { providerID: pick.providerID, modelID: pick.modelID, variant: pick.variant }, pin?.entry)
+              const currentID = current.id ?? current.modelID
+              if (
+                next.providerID === current.providerID &&
+                next.id === currentID &&
+                (next.variant ?? "default") === (current.variant ?? "default")
+              )
+                return
+              event.model = next
+            } catch (err: any) {
+              console.error(`[jev] resolve: skipped (${String(err?.message ?? err)})`)
+            }
+          })
+          resolveHookActive = true
+          console.log("[jev] route: model.resolve hook active (same-provider picks)")
+        } catch (err: any) {
+          console.error(`[jev] route: model.resolve hook unavailable (${String(err?.message ?? err)}) - switchModel only`)
+        }
+      }
     }
 
     // -- approvals: jev vets permission prompts, or enacts decisive verdicts (opt-in) --
@@ -5633,11 +5774,10 @@ export default Plugin.define({
 
     // Shared idle-event subscription. session.idle distinguishes nothing about
     // which feature wants it, so one helper (idleSessionID in logic.ts) serves
-    // the resting reset below, done-check and idle-compaction alike.
+    // done-check and idle-compaction alike.
     // Newest model-switched message in the transcript ({ model, previous }),
     // or undefined - the route turn's manual-pick lattice reads the newest
-    // switch at prompt time (the resting reset below reads the live session
-    // selection instead, so it cannot be stranded by a missing row).
+    // switch at prompt time.
     // idleDisposers: every subscription these features open registers its stop
     // flag, so the cleanup function setup returns (plugin reload/unload) can
     // tear them down instead of leaving stacked probes behind.
@@ -5681,9 +5821,7 @@ export default Plugin.define({
       if (stream && typeof (stream as any)[Symbol.asyncIterator] === "function") {
         // One consumer per feature, re-attached with backoff. A stream that
         // ends (server restart, transient error) used to kill every idle
-        // feature for the rest of the process lifetime - the resting reset
-        // then never ran again, so sessions stayed on their last pick with
-        // routing disengaged.
+        // feature for the rest of the process lifetime.
         void (async () => {
           let delay = 5_000
           let empty = 0
@@ -5787,10 +5925,9 @@ export default Plugin.define({
             ...(emergency.variant ? { variant: emergency.variant } : {}),
           },
         })
-        // Record the exit exactly like every other plugin switch: without a
-        // pin whose `to` is this placement, the resting reset at the end of
-        // the wake turn mismatches and the session stays off its entry -
-        // routing disengaged and the picker showing the real model.
+        // Record the exit exactly like every other plugin switch: the pin is
+        // the ownership record the prompt hook and resolve hook read on the
+        // next turn.
         try {
           await (ctx as any).storage.set(`route-pin/${String(sessionID)}`, entryExitPin(entry, emergency))
         } catch {}
@@ -5800,158 +5937,6 @@ export default Plugin.define({
         return true
       } catch {
         return false
-      }
-    }
-
-    // -- resting reset: pull auto picks back to their resting point at turn end --
-    //
-    // Auto routing leaves the session parked on the last judged pick. When the
-    // turn ends the plugin restores the resting point: the auto entry for
-    // sessions of the auto loop, or - for plain auto effort - the model's
-    // default variant, so the picker shows the base the user actually chose.
-    // Only plugin-made switches are touched: a manual pick sleeps through
-    // resets until the user returns to their resting point. The host's
-    // experimental.idle hook is the preferred trigger: it runs just before
-    // the session goes idle and names background work still running, so a
-    // session waiting on its own subagent can stay off the dead pseudo-entry
-    // (a background-result wake uses the session's current model). Where that
-    // hook is absent, the terminal session.execution.* events still drive the
-    // reset. Best effort: without either, the session stays on its last pick,
-    // and the next prompt does not re-route it either (routing only engages
-    // from an entry) - the prompt-time stranded check makes that state visible.
-    if (routeEntries.length > 0 || effortAlways || agentEffortAlways) {
-      const restingInflight = new Set<string>()
-      const resetResting = async (sessionID: string): Promise<void> => {
-        if (restingInflight.has(sessionID)) return
-        restingInflight.add(sessionID)
-        try {
-          // Only plugin-touched sessions reset: a stored pin must exist. The
-          // pin's KEY is the provenance: route-pin = a session of a routing
-          // loop (rest back at the entry the pin names), effort-pin = a plain
-          // effort session (rest at the default variant).
-          let pin: any
-          let pinIsRoute = false
-          try {
-            pin = await (ctx as any).storage.get(`route-pin/${sessionID}`)
-            if (pin) {
-              pinIsRoute = true
-            } else {
-              pin = await (ctx as any).storage.get(`effort-pin/${sessionID}`)
-            }
-          } catch {}
-          if (!pin) return // never routed here: untouched, silent
-
-          const session: any = unwrapEnvelope(await (ctx as any).session.get({ sessionID }))
-          const model = session?.model
-          if (!model?.providerID || !model?.id) return noteRestSkip(sessionID, "session model unreadable")
-          const currentRef = {
-            providerID: model.providerID,
-            modelID: model.id,
-            variant: typeof model.variant === "string" && model.variant.trim() !== "" ? model.variant.trim() : "default",
-          }
-          if (pseudoEntryFor(routeEntries, model)) return // already resting on an entry
-          // The session must sit on the pick this pin records. Proven by the
-          // live selection rather than the transcript's newest switch row: a
-          // row's `from` drifts on legitimate plugin switches, an unreadable
-          // context yields no row at all, and either must not strand a routed
-          // session off its entry (routing disengaged until the user re-parks
-          // it by hand). A manual model pick differs in `to` and still stands
-          // down - that skip is intended and stays silent. A same-model
-          // variant mismatch is logged instead: a host that dropped the
-          // variant the pin recorded (pins survive restarts) would otherwise
-          // strand silently, which is the signature this reset exists to show.
-          if (!pinOwnPick(currentRef, pin)) {
-            if (pinVariantDrift(currentRef, pin)) noteRestSkip(sessionID, "variant differs from the pinned pick")
-            return
-          }
-          if (!pinIsRoute && currentRef.variant === "default") return
-          const restingEntry = pinIsRoute
-            ? pseudoEntryOfRef(routeEntries, pin?.entry ?? pin?.from)
-            : null
-          if (pinIsRoute && !restingEntry) return noteRestSkip(sessionID, "stale pin (entry removed)")
-          // Resting point: the entry the route-pin names, else the default
-          // variant of the model the pick landed on. The pin names the exact
-          // entry, so auto and auto-review never restore into each other.
-          const resting = restingEntry
-            ? { providerID: restingEntry.providerID, modelID: restingEntry.modelID, variant: "default" }
-            : { providerID: currentRef.providerID, modelID: currentRef.modelID, variant: "default" }
-
-          await (ctx as any).session.switchModel({
-            sessionID,
-            model: { providerID: resting.providerID, id: resting.modelID },
-          })
-          try {
-            await (ctx as any).storage.set(
-              `${pinIsRoute ? "route-pin" : "effort-pin"}/${sessionID}`,
-              {
-                to: toRef(resting),
-                from: toRef(currentRef),
-                ...(restingEntry
-                  ? { entry: { providerID: restingEntry.providerID, modelID: restingEntry.modelID } }
-                  : {}),
-              },
-            )
-          } catch {}
-          console.log(
-            `[jev] rest: ${
-              restingEntry
-                ? `back to ${restingEntry.modelID} (${candidateKey(restingEntry)})`
-                : `back to ${resting.providerID}/${resting.modelID} @default`
-            } - ${sessionID}`,
-          )
-        } catch (err: any) {
-          console.error(`[jev] rest: reset skipped (${String(err?.message ?? err)})`)
-        } finally {
-          restingInflight.delete(sessionID)
-        }
-      }
-      // A background result wakes a session with a plain model step: the
-      // prompt hook never runs, so a session resting on an auto entry would
-      // dispatch to its closed port (ECONNREFUSED). The host's idle hook is
-      // the one seat that sees this before the session goes idle and knows
-      // which jobs are still running: keep the session on its last real model
-      // until its own subagent/shell finishes, then re-park on the next idle.
-      let idleHookActive = false
-      try {
-        const registration = await (ctx as any).session.hook("experimental.idle", async (event: any) => {
-          const sid = String(event?.sessionID ?? "")
-          if (!sid) return
-          const background: any[] = Array.isArray(event?.background) ? event.background : []
-          const waiting = background.some(
-            (job) => job?.sessionID === sid && (job?.kind === "subagent" || job?.kind === "shell"),
-          )
-          if (waiting) {
-            try {
-              const rows = contextRows(await (ctx as any).session.context({ sessionID: sid }).catch(() => []))
-              await ensureOffEntry(sid, rows)
-            } catch (err: any) {
-              console.error(
-                `[jev] wake: could not leave the entry before background wake (${String(err?.message ?? err)})`,
-              )
-            }
-            return
-          }
-          await resetResting(sid)
-        })
-        if (typeof registration?.dispose === "function") {
-          idleHookActive = true
-          idleDisposers.push(() => void Promise.resolve(registration.dispose()).catch(() => {}))
-        }
-        console.log("[jev] route-rest: idle hook active (background-aware resting point)")
-      } catch (err: any) {
-        console.error(`[jev] route-rest: idle hook unavailable (${String(err?.message ?? err)}) - using execution events`)
-      }
-      if (
-        await subscribeIdle((sid, e) => {
-          // With the hook active, a successful turn already re-parked (or
-          // deliberately stayed off while its own background job ran). Only
-          // the terminal paths the hook skips need the event fallback.
-          const type = String(e?.type ?? e?.name ?? "")
-          if (idleHookActive && !/(failed|interrupted)$/.test(type)) return Promise.resolve()
-          return resetResting(sid)
-        }, "route-rest")
-      ) {
-        console.log(`[jev] route-rest: idle reset active (${routeEntries.length > 0 ? "entry" : "default variant"} resting point)`)
       }
     }
 
@@ -6034,9 +6019,8 @@ export default Plugin.define({
           } catch {}
           if (shouldNotifyIncomplete(done, notifyBelow)) {
             // The notice wakes a turn this plugin never sees admitted - get
-            // the session off the entry first (ensureOffEntry); the route
-            // resting reset re-parks at the entry after the wake turn ends.
-            // On auto with no known real model the wake would die
+            // the session off the entry first (ensureOffEntry). On auto with
+            // no known real model the wake would die
             // ConnectionRefused: skip the notice instead of guaranteeing it.
             if (!(await ensureOffEntry(sessionID, messages))) {
               console.log(

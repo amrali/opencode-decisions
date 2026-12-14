@@ -1,12 +1,10 @@
 // Regression for subagent-completion wakes on a routed session.
 //
-// A <background-result> wakes its parent with a plain model step: the prompt
-// hook that routes off an auto entry never runs, so a parent resting on the
-// pseudo-model dispatched to its deliberately closed port (ECONNREFUSED) and
-// the turn ended with outcome=failed. The host's experimental.idle hook sees
-// the still-running background work just before the session goes idle, so
-// while the session's own subagent/shell runs it stays on its last real
-// model. The next idle (after the result is handled) re-parks on the entry.
+// Routing no longer re-parks at idle, so there is no `experimental.idle`
+// registration to hold a session off the pseudo entry: the session rests on
+// its last real pick. The remaining entry-exit protection lives where a turn
+// is actually posted without a prompt (compaction, done-check notices), via
+// `ensureOffEntry`.
 
 import { afterAll, describe, expect, test } from "bun:test"
 
@@ -14,9 +12,6 @@ const savedEnv = {
   OPENCODE_BIN: process.env.OPENCODE_BIN,
   XDG_DATA_HOME: process.env.XDG_DATA_HOME,
 }
-// No JEV_ENDPOINT any more: a fetch stub failing like a refused port keeps
-// the deployment offline (discovery fails -> baked Console route; the init
-// ping fails -> judged features fault closed, no network).
 const OFFLINE_FETCH = globalThis.fetch
 globalThis.fetch = (async () => {
   throw new Error("fetch failed: ECONNREFUSED")
@@ -34,9 +29,7 @@ function makeHost(resting: boolean) {
   const store = new Map<string, any>([
     [
       `route-pin/${SID}`,
-      resting
-        ? { to: AUTO, from: REAL, entry: AUTO }
-        : { to: REAL, from: AUTO, entry: AUTO },
+      resting ? { to: AUTO, from: REAL, entry: AUTO } : { to: REAL, from: AUTO, entry: AUTO },
     ],
     ["route-pool/opencode-decisions/auto", ["opencode/cheap"]],
   ])
@@ -54,9 +47,13 @@ function makeHost(resting: boolean) {
     default: () => {},
   }
   const ctx: any = {
-    options: { screen: { enabled: false }, auto: { candidates: ["opencode/cheap"] } },
+    options: {
+      screen: { enabled: false },
+      auto: { candidates: ["opencode/cheap"] },
+      compaction: { enabled: true },
+    },
     location: { directory: "/tmp/jev-background-wake" },
-    app: { version: "0.0.0-test" },
+    app: { version: "2.5.1-test" },
     storage: {
       get: async (key: string) => store.get(key),
       set: async (key: string, value: any) => void store.set(key, value),
@@ -105,21 +102,19 @@ function makeHost(resting: boolean) {
     ctx,
     calls,
     current: () => current,
-    fireIdle: async (event: any) => {
-      const hook = hooks.get("experimental.idle")
-      if (!hook) throw new Error("idle hook was not registered")
-      await hook({ sessionID: SID, background: [], ...event })
-    },
-    cleanup: async () => {
-      for (const fn of [...hooks.values()]) await fn({ sessionID: SID, background: [] })
+    hasHook: (name: string) => hooks.has(name),
+    fireCompaction: async () => {
+      const hook = hooks.get("compaction")
+      if (!hook) throw new Error("compaction hook was not registered")
+      await hook({ sessionID: SID, messages: rows })
     },
   }
 }
 
 const plugin = (await import("../src/index.ts")).default
 const setup = async (host: ReturnType<typeof makeHost>) => {
-  await plugin.setup(host.ctx)
-  return host
+  const stop = await plugin.setup(host.ctx)
+  return { host, stop }
 }
 
 afterAll(() => {
@@ -130,33 +125,25 @@ afterAll(() => {
   globalThis.fetch = OFFLINE_FETCH
 })
 
-describe("background-result wake on a routed session", () => {
-  test("a session waiting on its own subagent leaves the pseudo entry before the wake", async () => {
-    const host = await setup(makeHost(true))
-    await host.fireIdle({
-      background: [
-        { kind: "subagent", sessionID: SID, childSessionID: "ses_child", agent: "review", description: "cold review" },
-      ],
-    })
+describe("routed wake without an idle resting reset", () => {
+  test("no idle hook is registered: the pick is the resting state", async () => {
+    const { host } = await setup(makeHost(false))
+    expect(host.hasHook("experimental.idle")).toBe(false)
+    expect(host.calls).toHaveLength(0)
+    expect(host.current()).toMatchObject(REAL)
+  })
+
+  test("a compaction wake on the entry still steps off before the summarizer runs", async () => {
+    const { host } = await setup(makeHost(true))
+    await host.fireCompaction()
     expect(host.calls).toEqual([{ providerID: "opencode", id: "cheap" }])
     expect(host.current()).toMatchObject(REAL)
   })
 
-  test("the next idle with no background re-parks on the entry", async () => {
-    const host = await setup(makeHost(false))
-    await host.fireIdle({})
-    expect(host.calls).toEqual([{ providerID: "opencode-decisions", id: "auto", variant: undefined }])
-    expect(host.current()).toMatchObject({ providerID: "opencode-decisions", id: "auto" })
-  })
-
-  test("background owned by a child does not hold the parent off its entry", async () => {
-    const host = await setup(makeHost(false))
-    await host.fireIdle({
-      background: [
-        { kind: "subagent", sessionID: "ses_child", childSessionID: "ses_grandchild", agent: "review", description: "child job" },
-      ],
-    })
-    expect(host.calls.length).toBe(1)
-    expect(host.calls[0]).toMatchObject({ providerID: "opencode-decisions", id: "auto" })
+  test("a session already resting on a real pick is left alone by the wake path", async () => {
+    const { host } = await setup(makeHost(false))
+    await host.fireCompaction()
+    expect(host.calls).toHaveLength(0)
+    expect(host.current()).toMatchObject(REAL)
   })
 })
