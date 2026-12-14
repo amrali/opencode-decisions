@@ -359,6 +359,70 @@ pin storage). Rationale worth remembering when extending it:
   than the closed-port entry. `ensureOffEntry` is retained only where a turn
   is posted without a prompt (done-check notices, compaction), because
   those still bypass the prompt fail-safe.
+- **Prompt-cache stickiness** (2026-12-14): a model switch drops the prompt
+  cache the current model has accumulated, so a routed pick now holds while
+  that cache is expected to be alive. It is a full freeze, not a raised
+  confidence bar: pair-mode confidence is thinly spread over up to 12 options
+  and never reaches a near-certainty bar, so any bar would either freeze
+  anyway or be meaningless. Effort-only changes stay free because a variant
+  does not invalidate the cached prefix. A turn starting on an entry is
+  always cold, so selecting the entry still places one pick; the freeze then
+  applies to later turns on that pick. No confidence override, no new
+  transcript row, no pin write on a hold.
+  The signal is a lifetime plus a touch anchor. OpenCode's
+  `ModelInfo.settings.cache.ttl` (models.dev duration format) is the real
+  declared lifetime when a model or provider config supplies it; the
+  top-level `cacheTtlMs` option (default 5 min, `0` disables) is the fallback,
+  because models.dev's public catalog does not publish a TTL and most
+  deployments leave it unset. The anchor is the newest assistant turn on the
+  current model whose normalized usage reports a cache read or write, read at
+  `time.created`: providers measure the lifetime from the start of the
+  request that touched the entry, so that figure is a timer anchor, not a
+  hit predictor. An observed read also means the turn topped the entry up
+  again, which is why a read alone cannot say whether the *next* turn will
+  hit. `settings.cache.warming` extends an existing entry only up to its
+  configured duration after the last active request (host default 30 min,
+  overridable per model) and cannot create one, so a session with no touch
+  stays cold. The check follows the served model, i.e. the cached pick on a
+  pinned same-provider pick rather than the session selection, so a hold keeps
+  that pick instead of reverting the request to the selection.
+  Rejected sources: `SessionHttpResponse` exposes response headers, but no
+  mainstream provider sends a cache lifetime there (a few gateways send an
+  `X-Cache` hit flag); provider cache-status endpoints are provider-specific
+  and are not the automatic caching path OpenCode uses; raw cache-read counts
+  alone were rejected as backwards-looking. The result is an estimate,
+  documented as such, with a configurable fallback rather than a guessed
+  constant presented as detection.
+  Where the defaults come from (2026-12-14 research): provider-level default
+  lifetimes exist only in provider documentation prose (OpenAI 30m minimum on
+  GPT-5.6+, Anthropic 5m, Moonshot 5m, Alibaba explicit 5m; Google, DeepSeek,
+  Z.AI, xAI, Mistral, Munito publish nothing for implicit caching), so the
+  compiled map in `PROVIDER_CACHE_TTL_MS` carries only the two entries that
+  differ from the 5m fallback. Catalogs and APIs checked and ruled out:
+  models.dev v2 (capability + pricing only, no defaults), OpenRouter's Models
+  API (`default_parameters`, `supported_parameters` and endpoint pricing carry
+  no TTL; `cache_write` pricing tiers name supported lifetimes, not defaults),
+  LiteLLM's `model_prices_and_context_window.json` (cache costs only), the
+  OpenCode Console model schema, Munito's model API, and OpenCode's bundled
+  provider packages (none set `settings.cache.ttl`, so that path is dormant
+  until hand-written config supplies it).
+  **providers.dev** (`/api/v2/entries/{provider}/{model}`, key-free) is the
+  one live source that publishes cache lifetimes per model, both
+  `documented` and a measured `rely_on_s` (oldest age where >=80% of pooled
+  probes hit) with source and date attached. Keep as a follow-up, not
+  integrated yet: its `opencode/*` slice today only confirms 5m for Claude
+  and Qwen rows (which the map already gets right) and is null for every
+  implicit-lifetime model (GPT, GLM, DeepSeek, Gemini on Console lanes),
+  i.e. exactly where better data would matter; ids do not match OpenCode
+  provider ids (`openai-codex`, `openrouter/...` vs `openai`), so an
+  integration needs canonical-id fallback, a staleness policy, and
+  fail-open degradation to the current chain. Also noted: measured
+  lifetimes exceed documented defaults (Kimi 5m documented, 25-35m
+  measured; Z.AI ~10-30m measured vs unpublished), so a measured-data
+  layer would contradict provider docs by design; a longer-term
+  alternative is an observed-hits estimator built on the cache read/write
+  tokens the plugin already reads per turn, which learns each lane's real
+  lifetime without external sources.
 - **Same-provider resolve hook** (2026-12-12): OpenCode 2.2.7 added the
   experimental `session.hook("experimental.model.resolve", ...)`, which
   changes the model used for a request without changing the session's
