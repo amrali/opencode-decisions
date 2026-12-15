@@ -192,9 +192,9 @@ export interface QuestionLike {
  * the chat-mode schemas, the Code Mode schema, and runtime validation. */
 export const QUESTION_TYPES = ["noul", "choice", "score"] as const
 
-/** The `decide` tool's Code Mode form: short prose and compact schemas instead
+/** The `judge` tool's Code Mode form: short prose and compact schemas instead
  * of the chat-mode guidance, plus the probability map it returns. */
-export function decideCodemodeShape(): {
+export function judgeCodemodeShape(): {
   description: string
   input: Record<string, unknown>
   output: Record<string, unknown>
@@ -6561,6 +6561,14 @@ export function escalationHash(action: string, resource: string): string {
   return createHash("sha256").update(`${escalationAction(action)}\n${resource}`).digest("hex")
 }
 
+/** One canonical spelling for an escalation resource. The tool's stored
+ * waiver and the permission event must both pass through this: the tool
+ * trims and caps its input, and an absolute path can arrive relative at the
+ * gate. Matching stays exact - only spelling differences are collapsed. */
+export function escalationResource(directory: string, resource: string): string {
+  return normalizeWorkspacePath(directory, resource.trim().slice(0, 4000))
+}
+
 /** One pending escalation: the denied request the agent wants surfaced. */
 export interface EscalationWaiver {
   action: string
@@ -6569,8 +6577,23 @@ export interface EscalationWaiver {
   reason: string
   at: number
   /** Set once this waiver converted a denial into a prompt: it never
-   * converts a second one; a reply or expiry clears it. */
+   * converts a second, distinct one; a reply or expiry clears it. */
   converted?: boolean
+  /** Host request identity of the conversion, when the event carries one.
+   * A repeated evaluate for the SAME request reconverts idempotently; a
+   * different tool call never does. */
+  convertedKey?: string
+}
+
+/** Identity of the host permission request, when its evaluate event carries
+ * the originating tool call. Empty when the host exposes none: the caller
+ * then keeps the one-shot conversion. */
+export function escalationRequestIdentity(event: unknown): string {
+  const source = (event as { source?: unknown } | null)?.source as
+    | { type?: unknown; messageID?: unknown; id?: unknown }
+    | undefined
+  if (source?.type !== "tool" || typeof source.messageID !== "string" || typeof source.id !== "string") return ""
+  return `${source.messageID}|${source.id}`
 }
 
 /** Whether this waiver converts the request being denied. Every mismatch

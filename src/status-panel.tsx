@@ -12,6 +12,7 @@ import {
   statusText,
   type StatusStore,
 } from "./status"
+import { legacySeededStore } from "./tui-legacy-store"
 
 /** The panel-local expandable-toggle store: the ranking section stays a
  * one-line summary until this flips (tui.ts does not own this state). */
@@ -246,15 +247,13 @@ interface PanelContext {
 export default {
   id: "atvari.decision.tui.status",
   setup(context: PanelContext) {
-    const store = context.storage.store<StatusStore>(STATUS_STORE_KEY, {
-      initial: { status: null, at: 0 },
+    const store = legacySeededStore<StatusStore>(context, STATUS_STORE_KEY, "jev-status", {
+      status: null,
+      at: 0,
     })
-    const audit = context.storage.store<AuditItems>(AUDIT_STORE_KEY, {
-      initial: { items: [] },
-      key: "id",
-    })
-    const rank = context.storage.store<RankStore>(RANK_STORE_KEY, {
-      initial: { rankingExpanded: false },
+    const audit = legacySeededStore<AuditItems>(context, AUDIT_STORE_KEY, "jev-audit", { items: [] }, { key: "id" })
+    const rank = legacySeededStore<RankStore>(context, RANK_STORE_KEY, "jev-status-rank", {
+      rankingExpanded: false,
     })
     const unslot = context.ui.slot?.({
       append: "session.panel",

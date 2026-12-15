@@ -23,6 +23,7 @@
 import type { JSX } from "@opentui/solid"
 import { decisionModelTag, seedDecisionBaseLabel, settleUnverifiedDecisionSession } from "./logic"
 import { decisionRpcClientOf, DECISION_MODEL_STORE_KEY, type DecisionModelStore } from "./rpc"
+import { legacySeededStore } from "./tui-legacy-store"
 
 /** The session id the footer last rendered for (the current session as far
  * as the prompt is concerned); read by the /decision-models picker. */
@@ -34,9 +35,12 @@ export default {
     // Docs shape (see audit-panel.tsx): [value, updater] pair; the
     // { initial } wrap keeps hosts that treat the second argument as
     // options from dropping the default.
-    const store = context.storage.store(DECISION_MODEL_STORE_KEY, {
-      initial: { sessions: {} } as DecisionModelStore,
-    })
+    const store = legacySeededStore<DecisionModelStore>(
+      context,
+      DECISION_MODEL_STORE_KEY,
+      "jev-model-label",
+      { sessions: {} },
+    )
 
     // Seed the base from the plugin's "model" option (the chain default the
     // server half rides): the marker shows the chain label from the first

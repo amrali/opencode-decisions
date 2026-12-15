@@ -701,7 +701,77 @@ describe("agent-initiated escalation (approvals.escalation)", () => {
     const bad = await tool.execute({ resource: GATED, reason: "r" }, { sessionID: "ses_v" })
     expect(String(bad.content)).toContain("required")
     const noSession = await tool.execute({ action: "shell", resource: GATED, reason: "r" }, {})
-    expect(String(noSession.content)).toContain("no session context")
+    expect(String(noSession.content)).toContain("no session context while a waiver is pending")
+  })
+
+  test("a sessionless waiver is stored and consumed on a sessionless denial", async () => {
+    const built = await buildEscalation()
+    const tool = built.tools.get("request_approval")
+    const out = await tool.execute({ action: "shell", resource: GATED, reason: "r" }, {})
+    expect(String(out.content)).toContain("escalation stored")
+    const event: any = { effect: "ask", action: "shell", resources: [GATED] }
+    await built.hooks.get("permission:evaluate")!(event)
+    expect(event.effect).toBe("ask")
+    expect(event.message ?? "").toContain("escalated by agent (approval gate)")
+    const again: any = { effect: "ask", action: "shell", resources: [GATED] }
+    await built.hooks.get("permission:evaluate")!(again)
+    expect(again.effect).toBe("deny")
+  })
+
+  test("the stored and evaluated resources share one canonical spelling", async () => {
+    const built = await buildEscalation()
+    const tool = built.tools.get("request_approval")
+    const SECRET = "/repo/.env"
+    await tool.execute({ action: "read", resource: `  ${SECRET}  `, reason: "r" }, { sessionID: "ses_c" })
+    const event: any = { effect: "ask", action: "read", resources: [SECRET], sessionID: "ses_c" }
+    await built.hooks.get("permission:evaluate")!(event)
+    // The secret-path gate holds first; the waiver must still match despite
+    // the tool's trimmed spelling. (No explicit deny rule here.)
+    expect(event.effect).toBe("ask")
+    expect(event.message ?? "").toContain("escalated by agent")
+  })
+
+  test("a repeated evaluate for the same tool call reconverts; a new call does not", async () => {
+    const built = await buildEscalation()
+    const tool = built.tools.get("request_approval")
+    await tool.execute({ action: "shell", resource: GATED, reason: "r" }, { sessionID: "ses_re" })
+    const evaluate = built.hooks.get("permission:evaluate")!
+    const source = { type: "tool", messageID: "msg_1", id: "call_1" }
+    const first: any = { effect: "ask", action: "shell", resources: [GATED], sessionID: "ses_re", source }
+    await evaluate(first)
+    expect(first.effect).toBe("ask")
+    const repeat: any = { effect: "ask", action: "shell", resources: [GATED], sessionID: "ses_re", source }
+    await evaluate(repeat)
+    expect(repeat.effect).toBe("ask")
+    const next: any = {
+      effect: "ask",
+      action: "shell",
+      resources: [GATED],
+      sessionID: "ses_re",
+      source: { type: "tool", messageID: "msg_2", id: "call_2" },
+    }
+    await evaluate(next)
+    expect(next.effect).toBe("deny")
+  })
+
+  test("an explicit deny rule outranks a waiver on a secret-path request", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({
+      ...ESCALATION_OPTIONS,
+      approvals: {
+        ...ESCALATION_OPTIONS.approvals,
+        // Last match wins: the deny rule must come after the read allow.
+        permissions: [...ESCALATION_OPTIONS.approvals.permissions, { action: "read", resource: "*", effect: "deny" }],
+      },
+    })
+    await plugin.setup(built.ctx)
+    const tool = built.tools.get("request_approval")
+    await tool.execute({ action: "read", resource: "/repo/.env", reason: "r" }, { sessionID: "ses_deny" })
+    const event: any = { effect: "ask", action: "read", resources: ["/repo/.env"], sessionID: "ses_deny" }
+    await built.hooks.get("permission:evaluate")!(event)
+    expect(event.effect).toBe("deny")
+    expect(event.message ?? "").not.toContain("escalated by agent")
+    expect(event.message).toContain("secret-path gate")
   })
 
   test("a once reply pins a session grant: the repeated identical run passes", async () => {

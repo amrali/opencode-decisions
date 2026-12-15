@@ -38,7 +38,6 @@ import {
 } from "./logic"
 import {
   decisionRpcClientOf,
-  migrateLegacyStorage,
   subscribeDecisionEvents,
   DECISION_FAVORITES_STORE_KEY,
   DECISION_MODEL_STORE_KEY,
@@ -50,6 +49,7 @@ import {
   type DecisionRouteStore,
 } from "./rpc"
 import { AUDIT_STORE_KEY, appendAudit, auditEntryOf, type AuditEntry, type AuditKind } from "./audit"
+import { legacySeededStore } from "./tui-legacy-store"
 import { STATUS_STORE_KEY, type StatusStore } from "./status"
 // Static imports: the TUI loader compiles these TSX modules with its Solid
 // transform. Dynamic `import("./…tsx")` is resolved by Bun instead, which
@@ -159,9 +159,10 @@ interface TuiContext {
 }
 
 export default {
-  id: "atvari.decision.tui",
+  // Stable TUI id: the durable store is scoped to it, so this keeps the old
+  // `jev` namespace and its saved stores reachable after the terminology rename.
+  id: "atvari.jev.tui",
   async setup(context: TuiContext & Record<string, any>) {
-    await migrateLegacyStorage((context.storage as any))
     const cleanups: Array<() => void | Promise<void>> = []
     // -- event toast filtering --
     // `toasts` sets, per event, the minimum severity that toasts (`info` /
@@ -180,9 +181,12 @@ export default {
     // Legacy/fallback: the corresponding "[decision-…]" synthetic rows on hosts
     // without the event surface. Subscriptions are re-established on
     // `server.connected` because ctx.client changes when the server restarts.
-    const shownConfig = context.storage.store<{ message: string }>("decision-config-fault-shown", {
-      initial: { message: "" },
-    })
+    const shownConfig = legacySeededStore<{ message: string }>(
+      context,
+      "decision-config-fault-shown",
+      "jev-config-fault-shown",
+      { message: "" },
+    )
     // One config toast per fault message, across live events, the startup RPC
     // replay, and legacy rows.
     const showConfigFault = (message: unknown): void => {
@@ -229,10 +233,9 @@ export default {
       })
     }
 
-    const auditStore = context.storage.store<{ items: AuditEntry[] }>(AUDIT_STORE_KEY, {
-      initial: { items: [] },
-      key: "id",
-    })
+    const auditStore = legacySeededStore<{ items: AuditEntry[] }>(context, AUDIT_STORE_KEY, "jev-audit", {
+      items: [],
+    }, { key: "id" })
     // Same memory entry audit-panel.tsx reads. Opening the panel clears a
     // previous selection so it starts following the newest row.
     const auditView = context.storage.memory<{
@@ -436,8 +439,9 @@ export default {
       console.log(`[decision] tui: status panel unavailable: ${statusPanelError}`)
     }
 
-    const statusStore = context.storage.store<StatusStore>(STATUS_STORE_KEY, {
-      initial: { status: null, at: 0 },
+    const statusStore = legacySeededStore<StatusStore>(context, STATUS_STORE_KEY, "jev-status", {
+      status: null,
+      at: 0,
     })
     const writeStatus = (mutation: (draft: StatusStore) => void): void => {
       try {
@@ -649,19 +653,28 @@ export default {
     // check runs) before it sticks; the picker's ctrl+r action clears the
     // pin. The footer marker updates instantly, so the model that actually
     // judges is always visible at the prompt.
-    const labelStore = context.storage.store(DECISION_MODEL_STORE_KEY, {
-      initial: { sessions: {} } as DecisionModelStore,
-    })
+    const labelStore = legacySeededStore<DecisionModelStore>(
+      context,
+      DECISION_MODEL_STORE_KEY,
+      "jev-model-label",
+      { sessions: {} },
+    )
     // The picker's favorites (the dialog's ctrl+f action): one shared list of
     // picker refs, durable and synced across TUI instances like the labels.
-    const favoritesStore = context.storage.store(DECISION_FAVORITES_STORE_KEY, {
-      initial: { favorites: [] } as DecisionFavoritesStore,
-    })
+    const favoritesStore = legacySeededStore<DecisionFavoritesStore>(
+      context,
+      DECISION_FAVORITES_STORE_KEY,
+      "jev-model-favorites",
+      { favorites: [] },
+    )
     // The Recent section of the picker: the last few successful pins, newest
     // first. Shared like favorites so every TUI instance sees the same order.
-    const recentStore = context.storage.store(DECISION_RECENT_STORE_KEY, {
-      initial: { ids: [] } as DecisionRecentStore,
-    })
+    const recentStore = legacySeededStore<DecisionRecentStore>(
+      context,
+      DECISION_RECENT_STORE_KEY,
+      "jev-model-recent",
+      { ids: [] },
+    )
     // Mirrors the pin into the footer label store; "" marks "no pin, shows
     // the chain model" so the slot never has to re-ask the server for it.
     const writeLabel = (sessionID: string, model: string): void => {

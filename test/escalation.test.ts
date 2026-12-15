@@ -12,6 +12,8 @@ import {
   escalationGrantsKey,
   escalationHash,
   escalationNote,
+  escalationRequestIdentity,
+  escalationResource,
   escalationWaiverMatches,
   parseEscalation,
   pruneEscalationGrants,
@@ -54,6 +56,28 @@ describe("escalationHash", () => {
     expect(escalationHash("bash", "rm -rf dist")).toBe(escalationHash("shell", "rm -rf dist"))
     expect(escalationWaiverMatches(waiver({ action: "bash" }), "shell", ["rm -rf dist"], NOW)).toBe(true)
     expect(escalationWaiverMatches(waiver(), "bash", ["rm -rf dist"], NOW)).toBe(true)
+  })
+})
+
+describe("escalationResource", () => {
+  test("trims, caps and collapses workspace absolutes; other spellings stay distinct", () => {
+    expect(escalationResource("/repo", "  src/a.txt  ")).toBe("src/a.txt")
+    expect(escalationResource("/repo", "/repo/src/a.txt")).toBe("src/a.txt")
+    expect(escalationResource("/repo", "/elsewhere/a.txt")).toBe("/elsewhere/a.txt")
+    expect(escalationResource("", "src/a.txt")).toBe("src/a.txt")
+    expect(escalationResource("", `x${"y".repeat(5000)}`)).toHaveLength(4000)
+    // Exact matching is a security property: no path or case normalization.
+    expect(escalationResource("/repo", "./src/a.txt")).toBe("./src/a.txt")
+    expect(escalationResource("/repo", "src/../src/a.txt")).toBe("src/../src/a.txt")
+  })
+})
+
+describe("escalationRequestIdentity", () => {
+  test("names the originating tool call only when the event carries one", () => {
+    expect(escalationRequestIdentity({ source: { type: "tool", messageID: "m1", id: "c1" } })).toBe("m1|c1")
+    expect(escalationRequestIdentity({ source: { type: "tool", messageID: "m1" } })).toBe("")
+    expect(escalationRequestIdentity({ source: { type: "shell" } })).toBe("")
+    expect(escalationRequestIdentity(undefined)).toBe("")
   })
 })
 

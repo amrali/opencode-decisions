@@ -192,7 +192,7 @@ import {
   withoutSharedPool,
   CONSOLE_SYSTEMONE,
   QUESTION_TYPES,
-  decideCodemodeShape,
+  judgeCodemodeShape,
   supportsCodemodeOverrides,
   credentialChain,
   systemoneRoute,
@@ -246,6 +246,8 @@ import {
   escalationNote,
   escalationGrantsCover,
   escalationWaiverMatches,
+  escalationResource,
+  escalationRequestIdentity,
   parseEscalation,
   pruneEscalationGrants,
   REQUEST_APPROVAL_TOOL,
@@ -278,7 +280,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 const CONSOLE_ENDPOINT = CONSOLE_SYSTEMONE
-const DECIDE_CODEMODE = decideCodemodeShape()
+const DECIDE_CODEMODE = judgeCodemodeShape()
 // Tool transforms can be rebuilt from the same definition; mark our wrapper
 // so a rebuilt snapshot never nests a second judgment around the first.
 const AUTO_ANSWERS_WRAPPED = Symbol.for("decision.autoAnswers.wrapped")
@@ -2337,7 +2339,9 @@ function numericOf(answer: any): number | undefined {
 // ---------------------------------------------------------------------------
 
 export default Plugin.define({
-  id: "atvari.decision",
+  // Stable plugin id: OpenCode scopes durable storage to it, so changing this
+  // would strand every saved key under the old `jev` namespace.
+  id: "atvari.jev",
   async setup(ctx: any) {
     await migrateLegacyStorage((ctx as any).storage)
     const o: any = (ctx as any).options ?? {}
@@ -4685,20 +4689,32 @@ export default Plugin.define({
         // prompts, never allows; no waiver/no grant = deny stands) lives
         // with the pure helpers in logic.ts.
         const pendingWaivers = new Map<string, EscalationWaiver>()
+        // A host that omits the session on BOTH the tool context and the
+        // evaluate event can still escalate: one sessionless waiver is stored
+        // and consumed only while no session-scoped request is pending.
+        let pendingSoleWaiver: EscalationWaiver | undefined
         const sessionGrants = new Map<string, number>()
         const escalationDiag = (text: string): void => console.log(`[decision] escalation: ${text}`)
+        const escResource = (resource: string): string => escalationResource(location, resource)
+        const escHash = (action: string, resource: string): string => escalationHash(action, escResource(resource))
         const takeWaiver = (
           sessionID: string | undefined,
           action: string,
           resources: readonly string[],
+          event?: unknown,
         ): EscalationWaiver | undefined => {
           const sid = typeof sessionID === "string" ? sessionID.trim() : ""
+          const canonical = resources.map(escResource)
+          const identity = escalationRequestIdentity(event)
           let waiver: EscalationWaiver | undefined
           if (!sid) {
             // Some hosts omit the session on a permission evaluation. There
             // is only one pending request, so that sole waiver can still be
             // consumed; with none or several, the deny stands.
-            if (pendingWaivers.size === 1) {
+            if (pendingWaivers.size === 0 && pendingSoleWaiver) {
+              waiver = pendingSoleWaiver
+              escalationDiag(`permission event has no sessionID - using the sessionless waiver (${waiver.action}, ${waiver.hash.slice(0, 12)})`)
+            } else if (pendingWaivers.size === 1) {
               waiver = [...pendingWaivers.values()][0]
               escalationDiag(`permission event has no sessionID - using the only pending waiver (${waiver!.action}, ${waiver!.hash.slice(0, 12)})`)
             } else if (pendingWaivers.size > 1) {
@@ -4712,14 +4728,23 @@ export default Plugin.define({
             }
           }
           if (!waiver) return undefined
-          if (!escalationWaiverMatches(waiver, action, resources)) {
-            const eventHash = escalationHash(action, resources[0] ?? "")
+          // A host may evaluate the same permission request more than once
+          // (for instance after the hook returned `ask`). Reconvert only when
+          // the event names the same originating tool call. A new call must
+          // not inherit the spent waiver.
+          if (waiver.converted) {
+            if (!identity || waiver.convertedKey !== identity) return undefined
+            return waiver
+          }
+          if (!escalationWaiverMatches(waiver, action, canonical)) {
+            const eventHash = escalationHash(action, canonical[0] ?? "")
             escalationDiag(
-              `waiver did not match (action=${action}, event=${eventHash.slice(0, 12)}, stored=${waiver.hash.slice(0, 12)}, converted=${waiver.converted === true})`,
+              `waiver did not match (action=${action}, event=${eventHash.slice(0, 12)}, stored=${waiver.hash.slice(0, 12)}, converted=${waiver.converted ?? false})`,
             )
             return undefined
           }
           waiver.converted = true
+          waiver.convertedKey = identity || undefined
           escalationDiag(`waiver consumed for ${action} (${waiver.hash.slice(0, 12)}) - holding at the operator prompt`)
           return waiver
         }
@@ -4763,7 +4788,9 @@ export default Plugin.define({
           if (type === "permission.asked") {
             const sessionID = typeof data?.sessionID === "string" ? data.sessionID : ""
             const action = String(data?.action ?? "")
-            const waiver = pendingWaivers.get(sessionID)
+            const waiver =
+              pendingWaivers.get(sessionID) ??
+              (pendingWaivers.size === 0 && !sessionID ? pendingSoleWaiver : undefined)
             if (
               !waiver ||
               escalationAction(waiver.action) !== escalationAction(action) ||
@@ -4771,7 +4798,7 @@ export default Plugin.define({
             )
               return
             const hashes = (data.resources as unknown[])
-              .map((item) => escalationHash(action, normalizeWorkspacePath(location, String(item ?? ""))))
+              .map((item) => escHash(action, String(item ?? "")))
             if (!hashes.includes(waiver.hash)) return
             const requestID = String(data?.id ?? data?.requestID ?? "")
             // Linking under "" would let any later unidentified reply mint
@@ -4798,6 +4825,7 @@ export default Plugin.define({
           if (pendingWaivers.get(link.sessionID)?.hash === link.waiverHash) {
             pendingWaivers.delete(link.sessionID)
           }
+          if (pendingSoleWaiver?.hash === link.waiverHash) pendingSoleWaiver = undefined
         }
         const eventApi = (ctx as any).event
         if (approvalsEscalation && typeof eventApi?.subscribe === "function") {
@@ -4895,20 +4923,28 @@ export default Plugin.define({
                         "[decision] request_approval: both 'action' and 'resource' are required - pass the exact action and resource string of the denied call.",
                     }
                   }
-                  const sessionID = typeof context?.sessionID === "string" ? context.sessionID : ""
-                  if (!sessionID) {
-                    return { content: "[decision] request_approval: no session context - cannot store a waiver." }
+                  const sessionID = typeof context?.sessionID === "string" ? context.sessionID.trim() : ""
+                  // A host without a tool sessionID can still escalate: keep
+                  // one sole waiver, used only while no session-scoped one is
+                  // pending. Two pending requests always fail closed.
+                  if (!sessionID && (pendingSoleWaiver || pendingWaivers.size > 0)) {
+                    return {
+                      content:
+                        "[decision] request_approval: no session context while a waiver is pending - cannot store another one.",
+                    }
                   }
-                  const hash = escalationHash(action, normalizeWorkspacePath(location, resource))
-                  const replaced = pendingWaivers.has(sessionID)
+                  const hash = escHash(action, resource)
+                  const replaced = sessionID ? pendingWaivers.has(sessionID) : pendingSoleWaiver !== undefined
                   // Deterministic redaction: the reason rides the operator's
                   // prompt and the in-memory waiver, never a secret.
-                  pendingWaivers.set(sessionID, {
+                  const waiver: EscalationWaiver = {
                     action,
                     hash,
                     reason: redactText(reason).text,
                     at: Date.now(),
-                  })
+                  }
+                  if (sessionID) pendingWaivers.set(sessionID, waiver)
+                  else pendingSoleWaiver = waiver
                   escalationDiag(`waiver stored for ${action} (${hash.slice(0, 12)}) sessionID=${sessionID ? "yes" : "no"}`)
                   return {
                     content: `[decision] escalation stored for ${action} (${hash.slice(0, 12)}).${replaced ? " The previous pending request was replaced." : ""} Retry the denied action now - its next permission check is held at the operator's prompt with your reason. If it is denied again unchanged, the waiver was consumed or expired: call request_approval again.`,
@@ -4973,7 +5009,7 @@ export default Plugin.define({
               approvalsEscalation &&
               chainEffect !== "deny" &&
               !nestedBuiltin &&
-              (await grantsCover(action, resources, event?.sessionID))
+              (await grantsCover(action, resources.map(escResource), event?.sessionID))
             ) {
               event.effect = "allow"
               console.log(`[decision] approval: pinned grant allows ${action} ${resources.join(" && ").slice(0, 120)}`)
@@ -4992,7 +5028,12 @@ export default Plugin.define({
               )
               if (hit) {
                 const deny = approvalsPolicy.onGate === "deny"
-                const waiver = deny ? takeWaiver(event?.sessionID, action, resources) : undefined
+                // An explicit plugin deny rule outranks a waiver, exactly as
+                // it outranks a pinned grant below. This gate runs before
+                // rule resolution, so guard the conversion with the rule's
+                // already-computed chain effect.
+                const waiver =
+                  deny && chainEffect !== "deny" ? takeWaiver(event?.sessionID, action, resources, event) : undefined
                 if (waiver) {
                   // The agent escalated this exact denial: surface it at
                   // the operator's prompt with the agent's reason instead
@@ -5134,7 +5175,7 @@ export default Plugin.define({
                   })
                 ) {
                   const deny = approvalsPolicy.onGate === "deny"
-                  const waiver = deny ? takeWaiver(event?.sessionID, action, resources) : undefined
+                  const waiver = deny ? takeWaiver(event?.sessionID, action, resources, event) : undefined
                   if (waiver) {
                     // The agent escalated this exact denial: surface it at
                     // the operator's prompt with the agent's reason instead
@@ -5277,7 +5318,7 @@ export default Plugin.define({
               // The judged refusal (or an onNoVerdict deny) the agent
               // escalated: hold it at the operator's prompt with the agent's
               // reason instead of refusing. With no waiver the deny stands.
-              const waiver = takeWaiver(event?.sessionID, action, resources)
+              const waiver = takeWaiver(event?.sessionID, action, resources, event)
               if (waiver) {
                 event.effect = "ask"
                 event.message = escalationNote(

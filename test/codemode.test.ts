@@ -1,4 +1,4 @@
-// The `decide` tool's Code Mode projection: a short description and compact
+// The `judge` tool's Code Mode projection: a short description and compact
 // schemas that do not replace its chat-mode definition. Fake host, no network.
 
 import { afterAll, describe, expect, test } from "bun:test"
@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/index"
-import { QUESTION_TYPES, decideCodemodeShape, supportsCodemodeOverrides } from "../src/logic"
+import { QUESTION_TYPES, judgeCodemodeShape, supportsCodemodeOverrides } from "../src/logic"
 
 const PREV_FETCH = globalThis.fetch
 const PINNED = new Map<string, string | undefined>()
@@ -111,19 +111,19 @@ async function boot(version?: string) {
     experimental: { transform },
   }
   await (plugin as any).setup(ctx)
-  return { decide: registeredTools.find((t) => t?.name === "judge"), tools: registeredTools }
+  return { judge: registeredTools.find((t) => t?.name === "judge"), tools: registeredTools }
 }
 
-describe("decide Code Mode projection", () => {
+describe("judge Code Mode projection", () => {
   test("2.4+ hosts get a short description and compact schemas", async () => {
-    const { decide, tools } = await boot("2.4.0")
-    expect(decide.options.codemode).toEqual(decideCodemodeShape())
-    expect(decide.options.codemode.description).toBe(
+    const { judge, tools } = await boot("2.4.0")
+    expect(judge.options.codemode).toEqual(judgeCodemodeShape())
+    expect(judge.options.codemode.description).toBe(
       "Ask typed noul/choice/score questions about a state; returns probabilities",
     )
-    const question = decide.options.codemode.input.properties.questions.items
+    const question = judge.options.codemode.input.properties.questions.items
     expect(question.properties.type.enum).toEqual([...QUESTION_TYPES])
-    expect(decide.options.codemode.output.properties.answers).toBeDefined()
+    expect(judge.options.codemode.output.properties.answers).toBeDefined()
     // The internal guards stay out of Code Mode: their outputs are large.
     for (const name of ["screen", "judge_many", "decision_find"]) {
       expect(tools.find((t) => t?.name === name)?.options?.codemode).toBe(false)
@@ -131,11 +131,11 @@ describe("decide Code Mode projection", () => {
   })
 
   test("the chat-mode definition and execution are unchanged", async () => {
-    const { decide } = await boot("2.4.0")
-    expect(decide.description).toContain("For any explicit judgment request this is your FIRST action")
-    expect(decide.input.properties.questions.items.properties.type.enum).toEqual([...QUESTION_TYPES])
-    expect(typeof decide.execute).toBe("function")
-    const result = await decide.execute(
+    const { judge } = await boot("2.4.0")
+    expect(judge.description).toContain("For any explicit judgment request this is your FIRST action")
+    expect(judge.input.properties.questions.items.properties.type.enum).toEqual([...QUESTION_TYPES])
+    expect(typeof judge.execute).toBe("function")
+    const result = await judge.execute(
       { summary: "probe", state: { probe: "state" }, questions: [{ id: "q", type: "noul", instructions: "ok?" }] },
       { sessionID: "ses_codemode", signal: AbortSignal.timeout(10_000) },
     )
@@ -145,8 +145,8 @@ describe("decide Code Mode projection", () => {
   })
 
   test("older hosts keep the boolean form so tool registration cannot break", async () => {
-    const { decide } = await boot("2.2.5")
-    expect(decide.options.codemode).toBe(true)
+    const { judge } = await boot("2.2.5")
+    expect(judge.options.codemode).toBe(true)
   })
 
   test("the version gate only opens on 2.4.0+", () => {

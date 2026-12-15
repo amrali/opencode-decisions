@@ -581,14 +581,22 @@ export interface DecisionRouteStore {
 
 export const DECISION_ROUTE_STORE_KEY = "decision-routed-model"
 
-// One-time state migration on upgrade from the old `jev-*` keys. Run before any
-// `storage.store(...)` is created so the new key is seeded from the old blob
-// only when it is still empty. Internal/cached keys are included so a restart
-// does not re-ping deployments; the helper is a no-op on hosts whose storage
-// exposes no get/set pair.
+// One-time migration of server-side durable state from the old `jev-*` keys.
+// The plugin id stays `atvari.jev`, so this runs in the same storage scope as
+// the legacy values. Fixed keys are copied by name; dynamic keys (session pins
+// and project grants) are found by prefix scan. New state always wins: an old
+// blob is dropped once handled, so clearing a new key cannot resurrect it.
+export const LEGACY_MIGRATION_MARK = "decision-legacy-migration-v1"
+
 export async function migrateLegacyStorage(storage: any): Promise<void> {
   if (typeof storage?.get !== "function" || typeof storage?.set !== "function") return
-  const pairs: Array<[string, string]> = [
+  try {
+    if ((await storage.get(LEGACY_MIGRATION_MARK)) === true) return
+  } catch {
+    return
+  }
+
+  const fixed: Array<[string, string]> = [
     ["jev-model-label", DECISION_MODEL_STORE_KEY],
     ["jev-model-favorites", DECISION_FAVORITES_STORE_KEY],
     ["jev-model-recent", DECISION_RECENT_STORE_KEY],
@@ -600,17 +608,55 @@ export async function migrateLegacyStorage(storage: any): Promise<void> {
     ["jev-config-fault-shown", "decision-config-fault-shown"],
     ["jev-init-fault", "decision-init-fault"],
     ["jev-approval-stats", "decision-approval-stats"],
-    ["jev-decision-catalog", "decision-catalog"],
+    ["jev-decision-catalog", "decision-decision-catalog"],
     ["jev-leaderboard", "decision-leaderboard"],
     ["jev-benchmarks", "decision-benchmarks"],
   ]
-  for (const [oldKey, newKey] of pairs) {
+  const prefixes: Array<[string, string]> = [
+    ["jev-model-pin/", "decision-model-pin/"],
+    ["jev-approval-grants/", "decision-approval-grants/"],
+  ]
+
+  const move = async (oldKey: string, newKey: string): Promise<void> => {
+    if ((await storage.get(newKey)) !== undefined) {
+      await storage.remove?.(oldKey)
+      return
+    }
+    const old = await storage.get(oldKey)
+    if (old === undefined) return
+    await storage.set(newKey, old)
+    await storage.remove?.(oldKey)
+  }
+
+  let failed = false
+  for (const [oldKey, newKey] of fixed) {
     try {
-      if ((await storage.get(newKey)) !== undefined) continue
-      const old = await storage.get(oldKey)
-      if (old !== undefined) await storage.set(newKey, old)
+      await move(oldKey, newKey)
     } catch {
-      // A missing or unreadable legacy key is simply left behind.
+      failed = true
+    }
+  }
+  if (typeof storage.scan === "function") {
+    for (const [oldPrefix, newPrefix] of prefixes) {
+      try {
+        let after: string | undefined
+        do {
+          const page = await storage.scan({ prefix: oldPrefix, ...(after ? { after } : {}), limit: 100 })
+          for (const entry of page.entries) {
+            await move(entry.key, newPrefix + entry.key.slice(oldPrefix.length))
+          }
+          after = page.next
+        } while (after)
+      } catch {
+        failed = true
+      }
+    }
+  }
+  if (!failed) {
+    try {
+      await storage.set(LEGACY_MIGRATION_MARK, true)
+    } catch {
+      // Without a marker, a later setup retries the copy; harmless.
     }
   }
 }

@@ -872,7 +872,7 @@ data, not taste. The 2026-10 tuning pass added the `reason/...` band
 (which failing check resolved the outcome), the transient retry's lean
 judged state (same questions on fewer operations - payload traded for fit
 inside the same budget), the fetch-only `curl` fast path and the widened
-stdout-only builtin whitelist; `decision modelTimeout` was deliberately left at its
+stdout-only builtin whitelist; `decisionTimeout` was deliberately left at its
 default - budgets stay put, payloads got smaller.
 
 Read-only breadth and the built-in tool allows (2026-11).
@@ -969,10 +969,17 @@ overrides an `approvals.permissions` deny rule or the nestedSessions
 policy, and host-configured denies never reach the plugin at all. Fail-closed
 details: a storage fault reads as "no grants" (the deny stands); a
 wrong-typed `escalation` value fails closed to disabled; a waiver expires after two
-minutes, a converted waiver cannot convert a second identical denial, a
-reply never clears a waiver the agent replaced after its prompt was raised,
-and the tool itself is allowed without judgment
-(it has no side effect beyond the store). Outcomes carry `reason/grant`
+minutes, a converted waiver cannot convert a second distinct denial (a host
+that evaluates the same request twice reconverts idempotently when the event
+names the originating tool call), a reply never clears a waiver the agent
+replaced after its prompt was raised, and an explicit deny rule also blocks
+waiver conversion on the secret-path gate that runs before rule resolution.
+Tool and gate hash the same canonicalized resource, so whitespace or an
+absolute/relative spelling difference cannot break the match; exact-request
+matching stays strict. A host with no tool session ID stores one sole
+waiver, consumed only while no session-scoped request is pending. The tool
+is self-allowed only when no operator rule matches it (it has no side effect
+beyond the store). Outcomes carry `reason/grant`
 and `reason/waiver` in the stats bands and the RPC approval event;
 `/decision-audit` labels them `<outcome>/grant` (pinned operator decision) and
 `<outcome>/waiver` (agent-escalated prompt).

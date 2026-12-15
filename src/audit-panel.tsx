@@ -16,6 +16,7 @@ import {
   type AuditEntry,
   type AuditFilter,
 } from "./audit"
+import { legacySeededStore } from "./tui-legacy-store"
 
 interface PanelInput {
   readonly name: string
@@ -477,7 +478,7 @@ interface PanelContext {
 export default {
   id: "atvari.decision.tui.audit",
   setup(context: PanelContext) {
-    const store = context.storage.store<Store>(AUDIT_STORE_KEY, { initial: { items: [] }, key: "id" })
+    const store = legacySeededStore<Store>(context, AUDIT_STORE_KEY, "jev-audit", { items: [] }, { key: "id" })
     const view = context.storage.memory<ViewStore>("decision-audit-view", {
       initial: { filter: "all", expanded: {} },
     })

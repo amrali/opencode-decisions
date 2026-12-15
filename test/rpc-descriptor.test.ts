@@ -144,6 +144,6 @@ describe("decisionRpcClientOf", () => {
   })
 })
 
-test("the label store key stays stable for cross-release store reads", () => {
+test("the label store key uses the decision prefix", () => {
   expect(DECISION_MODEL_STORE_KEY).toBe("decision-model-label")
 })
