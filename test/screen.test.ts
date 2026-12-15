@@ -278,6 +278,12 @@ describe("parseScreenNotice", () => {
     expect(item?.secret).toBeUndefined()
   })
 
+  test("legacy [jev-screen] rows from older sessions still parse", () => {
+    const item = parse("[jev-screen] junk=0.26 injection=0.20 pass - bash")
+    expect(item?.verdict).toBe("pass")
+    expect(item?.label).toBe("bash")
+  })
+
   test("secret score parses from auto and command rows", () => {
     const auto = parse("[decision-screen] junk=0.10 injection=0.20 secret=0.83 flagged - read")
     expect(auto?.verdict).toBe("flagged")

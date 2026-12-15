@@ -476,7 +476,7 @@ interface PanelContext {
 }
 
 export default {
-  id: "atvari.decision.tui.audit",
+  id: "atvari.jev.tui.audit",
   setup(context: PanelContext) {
     const store = legacySeededStore<Store>(context, AUDIT_STORE_KEY, "jev-audit", { items: [] }, { key: "id" })
     const view = context.storage.memory<ViewStore>("decision-audit-view", {

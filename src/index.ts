@@ -246,12 +246,14 @@ import {
   escalationNote,
   escalationGrantsCover,
   escalationWaiverMatches,
+  escalationRequestMatches,
   escalationResource,
   escalationRequestIdentity,
   parseEscalation,
   pruneEscalationGrants,
   REQUEST_APPROVAL_TOOL,
   ESCALATION_GRANT_TTL_MS,
+  ESCALATION_WAIVER_TTL_MS,
   type EscalationWaiver,
   screenApplies,
   screenNeedsAttention,
@@ -1440,7 +1442,7 @@ async function refreshHostProviderGate(ctx: any): Promise<void> {
 // ping-verified before any judged call rides it.
 let DECISION_INDEX: Record<string, DecisionProviderEntry> = {}
 let DECISION_SOURCE: "live" | "snapshot" | "none" | undefined = undefined
-const DECISION_SNAPSHOT_KEY = "decision-decision-catalog"
+const DECISION_SNAPSHOT_KEY = "decision-catalog"
 
 async function fetchDecisionIndex(ctx: any): Promise<void> {
   try {
@@ -4638,9 +4640,9 @@ export default Plugin.define({
         // both commonly strike once in bursts, while config and credential
         // faults ("error") fail fast and never retry. The retry re-asks the
         // same questions on the lean state (first three operations, trimmed,
-        // no metadata): the budget stays put and the retry trades payload
-        // for fit instead of extending it. Returns the judged reply and the
-        // wall-clock latency covering both attempts.
+        // no metadata). Each attempt gets its own budget, so the worst case
+        // is about two budgets plus the 400 ms pause. Returns the judged reply
+        // and the wall-clock latency covering both attempts.
         const judgedApproval = async (
           questions: Question[],
           state: string,
@@ -4694,6 +4696,7 @@ export default Plugin.define({
         // prompts, never allows; no waiver/no grant = deny stands) lives
         // with the pure helpers in logic.ts.
         const pendingWaivers = new Map<string, EscalationWaiver>()
+        let waiverSeq = 0
         // A host that omits the session on BOTH the tool context and the
         // evaluate event can still escalate: one sessionless waiver is stored
         // and consumed only while no session-scoped request is pending.
@@ -4727,9 +4730,14 @@ export default Plugin.define({
             }
           } else {
             waiver = pendingWaivers.get(sid)
-            if (!waiver && pendingWaivers.size === 1) {
-              const only = [...pendingWaivers.values()][0]!
-              escalationDiag(`no waiver for event session (action=${action}, pending=${only.action}/${only.hash.slice(0, 12)})`)
+            if (!waiver && pendingWaivers.size === 0 && pendingSoleWaiver) {
+              // The tool context had a session but the escalation was stored
+              // without one; on this host the permission event does carry a
+              // session, so consume the sole waiver here too.
+              waiver = pendingSoleWaiver
+              escalationDiag(`event session ${sid} has no waiver - using the sessionless one`)
+            } else if (!waiver && pendingWaivers.size === 1) {
+              escalationDiag(`no waiver for event session (action=${action}, pending=${[...pendingWaivers.values()][0]!.hash.slice(0, 12)}) - deny stands`)
             }
           }
           if (!waiver) return undefined
@@ -4739,6 +4747,10 @@ export default Plugin.define({
           // not inherit the spent waiver.
           if (waiver.converted) {
             if (!identity || waiver.convertedKey !== identity) return undefined
+            if (!escalationRequestMatches(waiver, action, canonical)) {
+              escalationDiag(`converted waiver no longer matches ${action} (expired or rewritten) - deny stands`)
+              return undefined
+            }
             return waiver
           }
           if (!escalationWaiverMatches(waiver, action, canonical)) {
@@ -4788,16 +4800,26 @@ export default Plugin.define({
 
         // Only a prompt whose action/resources match this session's waiver
         // links, so the host's unrelated prompts never mint grants.
-        const pendingReplies = new Map<string, { sessionID: string; hashes: string[]; waiverHash: string }>()
+        const pendingReplies = new Map<
+          string,
+          { sessionID: string; hashes: string[]; waiverHash: string; waiverID?: string; sole: boolean }
+        >()
         const handlePermissionEvent = (ev: any): void => {
           const type = String(ev?.type ?? "")
           const data = ev?.data ?? {}
           if (type === "permission.asked") {
             const sessionID = typeof data?.sessionID === "string" ? data.sessionID : ""
             const action = String(data?.action ?? "")
+            // Mirror takeWaiver: the sole waiver is usable with or without an
+            // event session, and one pending session-scoped waiver is usable
+            // when the event omits its session. Several always fail closed.
             const waiver =
               pendingWaivers.get(sessionID) ??
-              (pendingWaivers.size === 0 && !sessionID ? pendingSoleWaiver : undefined)
+              (pendingWaivers.size === 0
+                ? pendingSoleWaiver
+                : !sessionID && pendingWaivers.size === 1
+                  ? [...pendingWaivers.values()][0]
+                  : undefined)
             if (
               !waiver ||
               escalationAction(waiver.action) !== escalationAction(action) ||
@@ -4812,7 +4834,13 @@ export default Plugin.define({
             // grants from this one.
             if (!requestID) return
             if (pendingReplies.size > 200) pendingReplies.clear()
-            pendingReplies.set(requestID, { sessionID, hashes, waiverHash: waiver.hash })
+            pendingReplies.set(requestID, {
+              sessionID,
+              hashes,
+              waiverHash: waiver.hash,
+              waiverID: waiver.id,
+              sole: waiver === pendingSoleWaiver,
+            })
             return
           }
           if (type !== "permission.replied") return
@@ -4822,17 +4850,28 @@ export default Plugin.define({
           if (!link) return
           const reply = String(data?.reply ?? "")
           if (reply === "once") {
-            const expiresAt = Date.now() + ESCALATION_GRANT_TTL_MS
-            for (const hash of link.hashes) sessionGrants.set(`${link.sessionID}|${hash}`, expiresAt)
+            // A reply without a session ID cannot pin a session grant; it
+            // must not create an unreachable `|hash` entry either.
+            if (link.sessionID) {
+              const expiresAt = Date.now() + ESCALATION_GRANT_TTL_MS
+              for (const hash of link.hashes) sessionGrants.set(`${link.sessionID}|${hash}`, expiresAt)
+            }
           } else if (reply === "always") {
             void pinProjectGrants(link.hashes).catch(() => {})
           }
-          // The waiver the prompt was raised from is spent; a waiver the
-          // agent replaced after the prompt keeps its own retry.
-          if (pendingWaivers.get(link.sessionID)?.hash === link.waiverHash) {
+          // Only the waiver that raised this prompt is spent. Match its unique
+          // id, so a same-hash re-escalation made while the prompt was open
+          // keeps its own retry; keep the scope (sole vs session) too.
+          const sameWaiver = (waiver: EscalationWaiver | undefined): boolean =>
+            Boolean(
+              waiver &&
+                (link.waiverID ? waiver.id === link.waiverID : waiver.hash === link.waiverHash),
+            )
+          if (link.sole) {
+            if (sameWaiver(pendingSoleWaiver)) pendingSoleWaiver = undefined
+          } else if (sameWaiver(pendingWaivers.get(link.sessionID))) {
             pendingWaivers.delete(link.sessionID)
           }
-          if (pendingSoleWaiver?.hash === link.waiverHash) pendingSoleWaiver = undefined
         }
         const eventApi = (ctx as any).event
         if (approvalsEscalation && typeof eventApi?.subscribe === "function") {
@@ -4931,6 +4970,14 @@ export default Plugin.define({
                     }
                   }
                   const sessionID = typeof context?.sessionID === "string" ? context.sessionID.trim() : ""
+                  // A spent or expired sole waiver is not pending: clear it so
+                  // a sessionless host can escalate again.
+                  if (
+                    pendingSoleWaiver &&
+                    (pendingSoleWaiver.converted || Date.now() - pendingSoleWaiver.at > ESCALATION_WAIVER_TTL_MS)
+                  ) {
+                    pendingSoleWaiver = undefined
+                  }
                   // A host without a tool sessionID can still escalate: keep
                   // one sole waiver, used only while no session-scoped one is
                   // pending. Two pending requests always fail closed.
@@ -4945,6 +4992,7 @@ export default Plugin.define({
                   // Deterministic redaction: the reason rides the operator's
                   // prompt and the in-memory waiver, never a secret.
                   const waiver: EscalationWaiver = {
+                    id: `w${++waiverSeq}`,
                     action,
                     hash,
                     reason: redactText(reason).text,
@@ -5034,13 +5082,12 @@ export default Plugin.define({
                   : secretPath(resource),
               )
               if (hit) {
-                const deny = approvalsPolicy.onGate === "deny"
-                // An explicit plugin deny rule outranks a waiver, exactly as
-                // it outranks a pinned grant below. This gate runs before
-                // rule resolution, so guard the conversion with the rule's
-                // already-computed chain effect.
-                const waiver =
-                  deny && chainEffect !== "deny" ? takeWaiver(event?.sessionID, action, resources, event) : undefined
+                // An explicit plugin deny rule outranks a waiver and must be
+                // enacted even when onGate is "ask": the gate runs before rule
+                // resolution, so honour the rule's already-computed effect.
+                const explicitDeny = chainEffect === "deny"
+                const deny = explicitDeny || approvalsPolicy.onGate === "deny"
+                const waiver = deny && !explicitDeny ? takeWaiver(event?.sessionID, action, resources, event) : undefined
                 if (waiver) {
                   // The agent escalated this exact denial: surface it at
                   // the operator's prompt with the agent's reason instead

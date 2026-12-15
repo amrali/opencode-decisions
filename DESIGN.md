@@ -870,8 +870,8 @@ per-question score bands, `asked-approve`/`asked-refuse` counters and
 judged token totals - so a bar moves off its default from calibration
 data, not taste. The 2026-10 tuning pass added the `reason/...` band
 (which failing check resolved the outcome), the transient retry's lean
-judged state (same questions on fewer operations - payload traded for fit
-inside the same budget), the fetch-only `curl` fast path and the widened
+judged state (same questions on fewer operations - payload traded for fit,
+each attempt on its own budget), the fetch-only `curl` fast path and the widened
 stdout-only builtin whitelist; `decisionTimeout` was deliberately left at its
 default - budgets stay put, payloads got smaller.
 

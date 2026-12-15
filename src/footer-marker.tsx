@@ -9,7 +9,7 @@ import { footerAutoLabel } from "./logic"
 import { DECISION_ROUTE_STORE_KEY } from "./rpc"
 
 export default {
-  id: "atvari.decision.tui.footer",
+  id: "atvari.jev.tui.footer",
   async setup(context: any) {
     const routeStore = (context.storage as any).memory(DECISION_ROUTE_STORE_KEY, {
       initial: { sessions: {} },

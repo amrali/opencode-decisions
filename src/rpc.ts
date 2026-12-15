@@ -103,6 +103,7 @@ export interface DecisionStatusRanking {
   cheap: string[]
   popular: string[]
   strong: string[]
+  value: string[]
   routes: DecisionStatusRouteMark[]
   consentBlocked: string[]
 }
@@ -324,6 +325,7 @@ const methods = {
             cheap: { type: "array", items: STRING },
             popular: { type: "array", items: STRING },
             strong: { type: "array", items: STRING },
+            value: { type: "array", items: STRING },
             routes: {
               type: "array",
               items: {
@@ -335,7 +337,7 @@ const methods = {
             },
             consentBlocked: { type: "array", items: STRING },
           },
-          required: ["source", "cheap", "popular", "strong", "routes", "consentBlocked"],
+          required: ["source", "cheap", "popular", "strong", "value", "routes", "consentBlocked"],
           additionalProperties: false,
         },
       },
@@ -608,7 +610,7 @@ export async function migrateLegacyStorage(storage: any): Promise<void> {
     ["jev-config-fault-shown", "decision-config-fault-shown"],
     ["jev-init-fault", "decision-init-fault"],
     ["jev-approval-stats", "decision-approval-stats"],
-    ["jev-decision-catalog", "decision-decision-catalog"],
+    ["jev-decision-catalog", "decision-catalog"],
     ["jev-leaderboard", "decision-leaderboard"],
     ["jev-benchmarks", "decision-benchmarks"],
   ]

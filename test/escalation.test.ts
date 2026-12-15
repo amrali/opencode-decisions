@@ -14,6 +14,7 @@ import {
   escalationNote,
   escalationRequestIdentity,
   escalationResource,
+  escalationRequestMatches,
   escalationWaiverMatches,
   parseEscalation,
   pruneEscalationGrants,
@@ -114,6 +115,16 @@ describe("escalationWaiverMatches", () => {
   })
 })
 
+describe("escalationRequestMatches", () => {
+  test("a converted waiver still fails on expiry, action or resource mismatch", () => {
+    const spent = { ...waiver(), converted: true }
+    expect(escalationRequestMatches(spent, "shell", ["rm -rf dist"], NOW)).toBe(true)
+    expect(escalationRequestMatches(spent, "shell", ["rm -rf dist"], NOW + ESCALATION_WAIVER_TTL_MS + 1)).toBe(false)
+    expect(escalationRequestMatches(spent, "edit", ["rm -rf dist"], NOW)).toBe(false)
+    expect(escalationRequestMatches(spent, "shell", ["rm -rf dist2"], NOW)).toBe(false)
+  })
+})
+
 describe("escalationGrantsCover", () => {
   const hash = escalationHash("shell", "rm -rf dist")
   const hash2 = escalationHash("shell", "bun run build")
@@ -140,8 +151,11 @@ describe("escalationGrantsCover", () => {
     expect(escalationGrantsCover(session, "ses_a", {}, "shell", ["rm -rf dist", "bun run build"], NOW)).toBe(false)
   })
 
-  test("no session or no resources is never covered", () => {
+  test("no session cannot use session grants, but a project grant still covers", () => {
     expect(escalationGrantsCover(session, undefined, {}, "shell", ["rm -rf dist"], NOW)).toBe(false)
+    expect(
+      escalationGrantsCover(new Map(), undefined, { [hash]: NOW + 1000 }, "shell", ["rm -rf dist"], NOW),
+    ).toBe(true)
     expect(escalationGrantsCover(session, "ses_a", {}, "shell", [], NOW)).toBe(false)
   })
 })

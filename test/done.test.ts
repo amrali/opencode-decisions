@@ -12,6 +12,7 @@ import {
   doneVerdict,
   idleSessionID,
   isLoopingTail,
+  isOwnNoticeRow,
   LOOP_MIN_RUN,
   shouldNotifyIncomplete,
   userRowCount,
@@ -21,6 +22,15 @@ import {
 const row = (text: string) => ({ info: { text }, type: "message" })
 const userRow = (text: string) => ({ info: { text, role: "user" }, type: "message" })
 const assistantRow = (text: string) => ({ info: { text, role: "assistant" }, type: "message" })
+
+describe("isOwnNoticeRow", () => {
+  test("recognizes current and pre-rename plugin notice rows", () => {
+    expect(isOwnNoticeRow("[decision-done-check] p(complete)=0.1 → likely INCOMPLETE")).toBe(true)
+    expect(isOwnNoticeRow("[jev-done-check] p(complete)=0.1 → likely INCOMPLETE")).toBe(true)
+    expect(isOwnNoticeRow("[jev-screen] junk=0.2 injection=0.1 pass - read")).toBe(true)
+    expect(isOwnNoticeRow("a real assistant message")).toBe(false)
+  })
+})
 
 describe("idleSessionID", () => {
   test("reads sessionID from the v2 event data field", () => {

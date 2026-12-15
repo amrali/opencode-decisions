@@ -245,7 +245,7 @@ interface PanelContext {
 }
 
 export default {
-  id: "atvari.decision.tui.status",
+  id: "atvari.jev.tui.status",
   setup(context: PanelContext) {
     const store = legacySeededStore<StatusStore>(context, STATUS_STORE_KEY, "jev-status", {
       status: null,

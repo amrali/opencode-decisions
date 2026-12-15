@@ -3649,10 +3649,14 @@ const fmtOf = (v: unknown): string => (typeof v === "number" ? v.toFixed(2) : "?
 // Done-check: transcript tail building, change detection and thresholds
 // ---------------------------------------------------------------------------
 
-// Plugin-posted notices ([decision-...] synthetic rows) are excluded from both the
-// judged transcript and the change hash, so one own notice can never re-trigger.
+// Plugin-posted notices ([decision-...] and legacy [jev-...] synthetic rows)
+// are excluded from both the judged transcript and the change hash, so one own
+// notice can never re-trigger - including rows written before the rename.
 export function isOwnNoticeRow(text: string): boolean {
-  return typeof text === "string" && text.startsWith("[decision-")
+  return (
+    typeof text === "string" &&
+    (text.startsWith("[decision-") || text.startsWith("[jev-"))
+  )
 }
 
 // Loop detection: a run of >= loopMinRun identical consecutive non-empty rows
@@ -4160,6 +4164,8 @@ export const DECISION_CONFIG_ERROR_MARK = "[decision-config-error] "
 // event surface use that instead; this is the fallback the TUI half parses
 // into the verdict panel and flagged/unsafe toasts.
 export const SCREEN_NOTICE_MARK = "[decision-screen]"
+// Rows written before the rename still ride the old marker.
+const LEGACY_SCREEN_NOTICE_MARK = "[jev-screen]"
 
 export type ScreenVerdict = "pass" | "flagged" | "unsafe" | "error"
 
@@ -4186,9 +4192,13 @@ export interface ScreenVerdictItem {
  * Returns undefined for anything else (failures, unrelated rows).
  */
 export function parseScreenNotice(text: string): ScreenVerdictItem | undefined {
-  const body = typeof text === "string" && text.startsWith(SCREEN_NOTICE_MARK)
-    ? text.slice(SCREEN_NOTICE_MARK.length).trim()
-    : ""
+  const mark =
+    typeof text === "string" && text.startsWith(SCREEN_NOTICE_MARK)
+      ? SCREEN_NOTICE_MARK
+      : typeof text === "string" && text.startsWith(LEGACY_SCREEN_NOTICE_MARK)
+        ? LEGACY_SCREEN_NOTICE_MARK
+        : ""
+  const body = mark ? text.slice(mark.length).trim() : ""
   if (!body || body.startsWith("failed:") || body.startsWith("usage:")) return undefined
 
   const num = (m: string | number | undefined): number | undefined => {
@@ -6571,6 +6581,9 @@ export function escalationResource(directory: string, resource: string): string 
 
 /** One pending escalation: the denied request the agent wants surfaced. */
 export interface EscalationWaiver {
+  /** Unique per stored waiver: a stale prompt reply must not clear a fresh
+   * re-escalation that happens to have the same action and resource hash. */
+  id?: string
   action: string
   hash: string
   /** Redacted: it rides the operator's prompt and the in-memory store. */
@@ -6596,6 +6609,21 @@ export function escalationRequestIdentity(event: unknown): string {
   return `${source.messageID}|${source.id}`
 }
 
+/** Action, resource and expiry check shared by first conversion and by a
+ * repeated evaluate of the same host request. Identity alone is never a
+ * substitute for these: a stale or rewritten request must fail closed. */
+export function escalationRequestMatches(
+  waiver: EscalationWaiver | undefined,
+  action: string,
+  resources: readonly string[],
+  now: number = Date.now(),
+): boolean {
+  if (!waiver) return false
+  if (escalationAction(waiver.action) !== escalationAction(action)) return false
+  if (now - waiver.at > ESCALATION_WAIVER_TTL_MS) return false
+  return resources.some((resource) => escalationHash(action, resource) === waiver.hash)
+}
+
 /** Whether this waiver converts the request being denied. Every mismatch
  * fails closed to no match - none of them can relax a deny. */
 export function escalationWaiverMatches(
@@ -6605,9 +6633,7 @@ export function escalationWaiverMatches(
   now: number = Date.now(),
 ): boolean {
   if (!waiver || waiver.converted) return false
-  if (escalationAction(waiver.action) !== escalationAction(action)) return false
-  if (now - waiver.at > ESCALATION_WAIVER_TTL_MS) return false
-  return resources.some((resource) => escalationHash(action, resource) === waiver.hash)
+  return escalationRequestMatches(waiver, action, resources, now)
 }
 
 /** Do pinned grants cover every resource of this request? `sessionGrants`
@@ -6621,11 +6647,15 @@ export function escalationGrantsCover(
   resources: readonly string[],
   now: number = Date.now(),
 ): boolean {
-  if (!sessionID || resources.length === 0) return false
+  if (resources.length === 0) return false
   return resources.every((resource) => {
     const hash = escalationHash(action, resource)
-    const sessionAt = sessionGrants.get(`${sessionID}|${hash}`)
-    if (sessionAt !== undefined && sessionAt > now) return true
+    // A session-scoped "once" grant needs a session ID; a project-scoped
+    // "always" grant does not and must work on hosts that omit it.
+    if (sessionID) {
+      const sessionAt = sessionGrants.get(`${sessionID}|${hash}`)
+      if (sessionAt !== undefined && sessionAt > now) return true
+    }
     const projectAt = projectGrants[hash]
     return projectAt !== undefined && projectAt > now
   })

@@ -30,7 +30,7 @@ import { legacySeededStore } from "./tui-legacy-store"
 export const sessionHolder: { current?: string } = { current: undefined }
 
 export default {
-  id: "atvari.decision.tui.footer-model",
+  id: "atvari.jev.tui.footer-model",
   async setup(context: any) {
     // Docs shape (see audit-panel.tsx): [value, updater] pair; the
     // { initial } wrap keeps hosts that treat the second argument as
