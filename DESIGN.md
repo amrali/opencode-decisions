@@ -206,9 +206,11 @@ pin storage). Rationale worth remembering when extending it:
   catalog behind opencode.ai/data in one fetch a day, snapshotted in plugin
   storage. Every result in the 0-100 range counts as a pass rate, which
   excludes Elo and rating scales. Rather than averaging every benchmark a lab
-  publishes, the strong axis uses the six single-version views curated by
-  opencode.ai/data (`BENCHMARK_CORE`): SWE-Bench Pro, Terminal-Bench 2.1,
-  DeepSWE 1.1, GPQA Diamond, Humanity's Last Exam and BrowseComp. For each
+  publishes, the strong axis uses the six single-version views that
+  opencode.ai/data shows. They are derived from the catalog as the most
+  reported version of each benchmark, limited to the `benchmarkViews` option
+  (default six, clamped 1-40), so the set tracks the catalog and old and new
+  versions of one benchmark never both count. For each
   view a model's best run becomes a standard-deviation score against every
   catalog model reporting that view, clipped to +/-2.5 and mapped through the
   normal CDF; the reported views are averaged and thin coverage is shrunk

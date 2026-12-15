@@ -173,6 +173,8 @@ import {
   parseDecisionIndex,
   decisionProvidersFromRegistry,
   parsePoolProviderOption,
+  parseBenchmarkViews,
+  DEFAULT_BENCHMARK_VIEWS,
   parseCatalogIdentity,
   catalogProviderIDs,
   catalogSnapshot,
@@ -745,6 +747,8 @@ let OPTIONS_GO_PLAN: GoPlan = "go"
 /** The `poolProvider` option: restricts the pool to one host provider's
  * catalog; undefined keeps every enabled provider. */
 let OPTIONS_POOL_PROVIDER: string | undefined = undefined
+/** How many common benchmark views the strong and value axes compare. */
+let OPTIONS_BENCHMARK_VIEWS: number = DEFAULT_BENCHMARK_VIEWS
 /** Fallback prompt-cache lifetime when the session model declares none. 0
  * disables the model stickiness gate. A model's own settings.cache.ttl wins. */
 let OPTIONS_CACHE_TTL_MS: number = CACHE_TTL_MS_DEFAULT
@@ -1658,13 +1662,14 @@ async function loadGoLimits(warn?: WarningSink): Promise<void> {
 
 // Benchmark scores are not in index.json: the model catalog behind
 // opencode.ai/data's compare pages (`models.opencode.ai/catalog.json`) carries
-// a `benchmarks` array per model, covering the whole field a benchmark group
-// needs - the strong axis scores each window model as its percentile within
-// every catalog model reporting the same benchmark (`strengthDetails`). One
-// fetch for the entire catalog, once a day, snapshotted; the prompt path fires
-// it off unawaited, a failed fetch keeps the previous snapshot and never
-// blocks routing, and `strengthScores` falls back to output-price percentiles
-// only when no model in the window has a usable benchmark.
+// a `benchmarks` array per model, covering the whole field a benchmark view
+// needs - the strong axis normalizes each window model's best run per curated
+// single-version view against every catalog model reporting the view
+// (`strengthDetails`). One fetch for the entire catalog, once a day,
+// snapshotted; the prompt path fires it off unawaited, a failed fetch keeps
+// the previous snapshot and never blocks routing, and `strengthScores` falls
+// back to output-price percentiles only when no model in the window has a
+// usable benchmark.
 const BENCHMARK_URL = "https://models.opencode.ai/catalog.json"
 const BENCHMARK_SNAPSHOT_KEY = "decision-benchmarks"
 const BENCHMARK_TTL = 24 * 60 * 60_000
@@ -2378,6 +2383,11 @@ export default Plugin.define({
       OPTIONS_POOL_PROVIDER = poolProviderOption
       console.log(`[decision] poolProvider: ${poolProviderOption} (from plugin options)`)
     }
+    const viewsOption = parseBenchmarkViews(o.benchmarkViews)
+    OPTIONS_BENCHMARK_VIEWS = viewsOption.views
+    if (viewsOption.warning) console.log(`[decision] ${viewsOption.warning}`)
+    else if (o.benchmarkViews !== undefined)
+      console.log(`[decision] benchmarkViews: ${OPTIONS_BENCHMARK_VIEWS} common benchmark views`)
     const goPlanOption = parseGoPlanOption(o.goPlan)
     if (o.goPlan !== undefined && !goPlanOption) {
       console.log(
@@ -3693,7 +3703,11 @@ export default Plugin.define({
         const cfg = withFloor(entry.poolConfig ?? DEFAULT_POOL_SPLITS[entry.kind])
         if (entry.sources.pool === "own" && entry.key !== entry.kind) {
           return poolCandidates(
-            poolCut(pool, LEADERBOARD, cfg, { consent: CONSOLE_CONSENT, benchmarks: BENCHMARK_SCORES }),
+            poolCut(pool, LEADERBOARD, cfg, {
+              consent: CONSOLE_CONSENT,
+              benchmarks: BENCHMARK_SCORES,
+              benchmarkViews: OPTIONS_BENCHMARK_VIEWS,
+            }),
           )
         }
         const split = defaultPoolSplit(pool, LEADERBOARD, {
@@ -3704,6 +3718,7 @@ export default Plugin.define({
           review: entry.kind === "review" ? withFloor(kindPoolConfig("review")) : kindPoolConfig("review"),
           consent: CONSOLE_CONSENT,
           benchmarks: BENCHMARK_SCORES,
+          benchmarkViews: OPTIONS_BENCHMARK_VIEWS,
         })
         return poolCandidates(split[entry.kind])
       }
@@ -3842,7 +3857,11 @@ export default Plugin.define({
         if (pool.length === 0) {
           return { source, cheap: [], popular: [], strong: [], value: [], routes: [], consentBlocked: [] }
         }
-        const orders = rankPoolOrders(pool, LEADERBOARD, { consent: CONSOLE_CONSENT, benchmarks: BENCHMARK_SCORES })
+        const orders = rankPoolOrders(pool, LEADERBOARD, {
+          consent: CONSOLE_CONSENT,
+          benchmarks: BENCHMARK_SCORES,
+          benchmarkViews: OPTIONS_BENCHMARK_VIEWS,
+        })
         // Every enabled routing entry's usable candidates, so the panel can
         // mark which routes can actually route to a ranked model.
         const routes = rows

@@ -2046,17 +2046,61 @@ export interface StrengthDetail {
   groups: Map<string, number>
 }
 
-/** The six single-version benchmark views curated by opencode.ai/data. The
- * data site has no JSON API for its view list, so these ids are mirrored here;
- * using one fixed set makes the strong axis comparable across models. */
-export const BENCHMARK_CORE: ReadonlyArray<{ name: string; version?: string }> = [
-  { name: "SWE-Bench Pro" },
-  { name: "Terminal-Bench", version: "2.1" },
-  { name: "DeepSWE", version: "1.1" },
-  { name: "GPQA Diamond" },
-  { name: "Humanity's Last Exam" },
-  { name: "BrowseComp" },
-]
+/** Default number of benchmark views the strong axis compares: the six the
+ * opencode.ai/data benchmark section shows. Overridable with `benchmarkViews`. */
+export const DEFAULT_BENCHMARK_VIEWS = 6
+
+/** Parses the `benchmarkViews` plugin option: a positive integer count of
+ * common benchmark views, clamped to 1-40. Absent or malformed keeps six. */
+export function parseBenchmarkViews(raw: unknown): { views: number; warning?: string } {
+  if (raw === undefined || raw === null) return { views: DEFAULT_BENCHMARK_VIEWS }
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 1) {
+    return { views: Math.min(40, Math.floor(raw)) }
+  }
+  return {
+    views: DEFAULT_BENCHMARK_VIEWS,
+    warning: `benchmarkViews: ${JSON.stringify(raw)} is not a positive integer - keeping ${DEFAULT_BENCHMARK_VIEWS}`,
+  }
+}
+
+interface BenchmarkView {
+  name: string
+  version?: string
+}
+
+/** The most-reported single version of each benchmark, as candidate views
+ * sorted by reporter count. This tracks the catalog instead of mirroring the
+ * data site's ids, and keeps old and new versions of one benchmark from both
+ * counting. Callers slice by usable view so a degenerate view cannot crowd a
+ * lower-ranked usable one out of the requested `benchmarkViews` slots. */
+function curatedBenchmarkCore(
+  contributors: readonly { key: string; rows: readonly BenchmarkScore[] }[],
+): BenchmarkView[] {
+  const byName = new Map<string, Map<string, Set<string>>>()
+  for (const { key, rows } of contributors) {
+    for (const bench of rows) {
+      if (!(bench.score >= 0 && bench.score <= 100)) continue
+      const versions = byName.get(bench.name) ?? new Map<string, Set<string>>()
+      const version = bench.version ?? ""
+      const reporters = versions.get(version) ?? new Set<string>()
+      reporters.add(key)
+      versions.set(version, reporters)
+      byName.set(bench.name, versions)
+    }
+  }
+  return [...byName]
+    .map(([name, versions]) => {
+      let best: { version: string; reporters: number } = { version: "", reporters: 0 }
+      for (const [version, reporters] of versions) {
+        if (reporters.size > best.reporters || (reporters.size === best.reporters && version > best.version)) {
+          best = { version, reporters: reporters.size }
+        }
+      }
+      return { name, version: best.version === "" ? undefined : best.version, reporters: best.reporters }
+    })
+    .sort((a, b) => b.reporters - a.reporters || a.name.localeCompare(b.name))
+    .map(({ name, version }) => (version === undefined ? { name } : { name, version }))
+}
 
 /** Thin core coverage is shrunk toward the neutral midpoint rather than
  * imputed per missing benchmark: a model is judged on the curated views it
@@ -2088,6 +2132,7 @@ const normalCdf = (z: number): number => 0.5 * (1 + erfApprox(z / Math.SQRT2))
 export function strengthDetails(
   models: readonly PoolModel[],
   universe?: ReadonlyMap<string, readonly BenchmarkScore[]>,
+  benchmarkViews: number = DEFAULT_BENCHMARK_VIEWS,
 ): StrengthDetail {
   // Catalog-wide contributors are keyed synthetically so a window model's own
   // rows are never counted twice; the model resolves to its contributor via
@@ -2119,11 +2164,17 @@ export function strengthDetails(
   }
 
   // Curated core path. Collect one score per model per core view, normalize
-  // within the view, then average across all six so missing views are penalized
-  // rather than skipped.
+  // within the view, then average across the usable views so missing views are
+  // penalized rather than skipped. Candidates are scanned in reporter order
+  // until `benchmarkViews` usable views count, so a degenerate view (fewer
+  // than two reporters or no spread) cannot consume a slot.
   const coreTotals = new Map<string, { sum: number; n: number }>()
   let usableCore = 0
-  for (const spec of BENCHMARK_CORE) {
+  // Only a real catalog defines the curated views; synthetic fixtures keep
+  // the generic percentile fallback below.
+  const core = universe && universe.size > 0 ? curatedBenchmarkCore(contributors) : []
+  for (const spec of core) {
+    if (usableCore >= benchmarkViews) break
     const rows = new Map<string, number>()
     for (const { key, rows: benchmarks } of contributors) {
       let best: number | undefined
@@ -2135,9 +2186,8 @@ export function strengthDetails(
       }
       if (best !== undefined) rows.set(key, best)
     }
-    // A synthetic fixture without a catalog gets the stricter three-reporter
-    // rule; a real catalog can have useful two-model views.
-    if (rows.size < (universe && universe.size > 0 ? 2 : 3)) continue
+    // A real catalog can have useful two-model views.
+    if (rows.size < 2) continue
     const values = [...rows.values()]
     const mean = values.reduce((sum, value) => sum + value, 0) / values.length
     const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length
@@ -2221,8 +2271,9 @@ export function strengthDetails(
 export function strengthScores(
   models: readonly PoolModel[],
   universe?: ReadonlyMap<string, readonly BenchmarkScore[]>,
+  benchmarkViews: number = DEFAULT_BENCHMARK_VIEWS,
 ): Map<string, number> {
-  return strengthDetails(models, universe).scores
+  return strengthDetails(models, universe, benchmarkViews).scores
 }
 
 /** The `n` highest scores (unknown last). Equal scores break toward the
@@ -2502,10 +2553,13 @@ export function defaultPoolSplit(
     consent?: TrainingConsent
     /** Catalog-wide benchmark rows for the strong and value axes (see `strengthDetails`). */
     benchmarks?: BenchmarkUniverse
+    /** How many common benchmark views the strong and value axes compare. */
+    benchmarkViews?: number
   } = {},
 ): PoolSplit {
   const defaultCfg = options.default ?? DEFAULT_POOL_SPLITS.default
   const reviewCfg = options.review ?? DEFAULT_POOL_SPLITS.review
+  const views = options.benchmarkViews ?? DEFAULT_BENCHMARK_VIEWS
   const { window, review } = poolWindows(
     models,
     leaderboard,
@@ -2513,11 +2567,16 @@ export function defaultPoolSplit(
     reviewCfg,
     options.consent,
     options.benchmarks,
+    views,
   )
   const reviewKeys = new Set(review.map(candidateKey))
   const defaultWindow = window.filter((model) => !reviewKeys.has(candidateKey(model)))
   return {
-    default: poolSlots(defaultWindow, defaultCfg, strengthDetails(defaultWindow, options.benchmarks)),
+    default: poolSlots(
+      defaultWindow,
+      defaultCfg,
+      strengthDetails(defaultWindow, options.benchmarks, views),
+    ),
     review,
   }
 }
@@ -2533,10 +2592,11 @@ function poolWindows(
   reviewCfg: PoolSplitConfig,
   consent?: TrainingConsent,
   benchmarks?: BenchmarkUniverse,
+  benchmarkViews: number = DEFAULT_BENCHMARK_VIEWS,
 ): { window: PoolModel[]; review: PoolModel[] } {
   const usable = models.filter((model) => !needsTrainingOptIn(model, consent))
   const reviewWindow = poolWindow(usable, leaderboard, reviewCfg)
-  const review = poolSlots(reviewWindow, reviewCfg, strengthDetails(reviewWindow, benchmarks))
+  const review = poolSlots(reviewWindow, reviewCfg, strengthDetails(reviewWindow, benchmarks, benchmarkViews))
   const window = poolWindow(usable, leaderboard, defaultCfg)
   return { window, review }
 }
@@ -2548,11 +2608,19 @@ export function poolCut(
   models: readonly PoolModel[],
   leaderboard: readonly string[],
   cfg: PoolSplitConfig,
-  options: { consent?: TrainingConsent; benchmarks?: BenchmarkUniverse } = {},
+  options: {
+    consent?: TrainingConsent
+    benchmarks?: BenchmarkUniverse
+    benchmarkViews?: number
+  } = {},
 ): PoolModel[] {
   const usable = models.filter((model) => !needsTrainingOptIn(model, options.consent))
   const window = poolWindow(usable, leaderboard, cfg)
-  return poolSlots(window, cfg, strengthDetails(window, options.benchmarks))
+  return poolSlots(
+    window,
+    cfg,
+    strengthDetails(window, options.benchmarks, options.benchmarkViews ?? DEFAULT_BENCHMARK_VIEWS),
+  )
 }
 
 /** One window ranking per source axis, for `/decision-status`'s expandable
@@ -2592,13 +2660,16 @@ export function rankPoolOrders(
     consent?: TrainingConsent
     /** Catalog-wide benchmark rows for the strong and value axes (see `strengthDetails`). */
     benchmarks?: BenchmarkUniverse
+    /** How many common benchmark views the strong and value axes compare. */
+    benchmarkViews?: number
   } = {},
 ): PoolRankOrders {
   const blocked = models.filter((model) => needsTrainingOptIn(model, options.consent))
   const defaultCfg = options.default ?? DEFAULT_POOL_SPLITS.default
   const reviewCfg = options.review ?? DEFAULT_POOL_SPLITS.review
-  const { window } = poolWindows(models, leaderboard, defaultCfg, reviewCfg, options.consent, options.benchmarks)
-  const detail = strengthDetails(window, options.benchmarks)
+  const views = options.benchmarkViews ?? DEFAULT_BENCHMARK_VIEWS
+  const { window } = poolWindows(models, leaderboard, defaultCfg, reviewCfg, options.consent, options.benchmarks, views)
+  const detail = strengthDetails(window, options.benchmarks, views)
   const cheap = cheapestModels(window, window.length, poolRunCost)
   const strong = strongestModels(window, window.length, (model) => detail.scores.get(candidateKey(model)))
   const value = valueModels(window, window.length, detail.scores, detail.groups)

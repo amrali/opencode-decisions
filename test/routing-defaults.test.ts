@@ -43,6 +43,7 @@ import {
   percentileRanks,
   poolCut,
   parsePoolProviderOption,
+  parseBenchmarkViews,
   poolRunCost,
   poolShapeText,
   rankDefaultPool,
@@ -587,6 +588,48 @@ describe("strengthDetails", () => {
     const detail = strengthDetails([poolModel("cheap", 0.1, 1), poolModel("pricey", 0.1, 9)])
     expect(detail.groups.size).toBe(0)
     expect(detail.scores.get("opencode/pricey")).toBe(1)
+  })
+
+  test("benchmarkViews limits the curated views used for the score", () => {
+    const universe = new Map<string, readonly { name: string; score: number }[]>([
+      ["a", [{ name: "first", score: 90 }, { name: "second", score: 10 }]],
+      ["b", [{ name: "first", score: 50 }, { name: "second", score: 90 }]],
+      ["c", [{ name: "first", score: 10 }, { name: "second", score: 50 }]],
+    ])
+    const models = [poolModel("a", 0.1, 1), poolModel("b", 0.1, 2), poolModel("c", 0.1, 3)]
+    const one = strengthDetails(models, universe, 1)
+    const two = strengthDetails(models, universe, 2)
+    expect(one.groups.get("opencode/a")).toBe(1)
+    expect(two.groups.get("opencode/a")).toBe(2)
+    expect(one.scores.get("opencode/a")).not.toBe(two.scores.get("opencode/a"))
+  })
+
+  test("an unversioned selected view compares only unversioned rows", () => {
+    const universe = new Map<string, readonly { name: string; version?: string; score: number }[]>([
+      ["a", [{ name: "SWE", score: 90 }]],
+      ["b", [{ name: "SWE", score: 50 }]],
+      ["c", [{ name: "SWE", score: 30 }]],
+      // The versioned row is the outlier; it must not join the unversioned
+      // view's population nor supply d with evidence.
+      ["d", [{ name: "SWE", version: "2.0", score: 5 }]],
+    ])
+    const models = [poolModel("a", 0.1, 1), poolModel("d", 0.1, 2)]
+    const detail = strengthDetails(models, universe, 1)
+    expect(detail.groups.get("opencode/a")).toBe(1)
+    expect(detail.groups.get("opencode/d")).toBeUndefined()
+    expect(detail.scores.get("opencode/d")).toBe(0)
+  })
+
+  test("a degenerate view does not consume a benchmarkViews slot", () => {
+    const universe = new Map<string, readonly { name: string; score: number }[]>([
+      ["a", [{ name: "Zeta", score: 90 }]],
+      // "Alpha" outranks "Zeta" on reporters-then-name but is all ties.
+      ["b", [{ name: "Alpha", score: 50 }, { name: "Zeta", score: 10 }]],
+      ["c", [{ name: "Alpha", score: 50 }]],
+    ])
+    const models = [poolModel("a", 0.1, 1), poolModel("b", 0.1, 2), poolModel("c", 0.1, 3)]
+    const detail = strengthDetails(models, universe, 1)
+    expect(detail.groups.get("opencode/a")).toBe(1)
   })
 
   test("a benchmark universe scores the window against the whole field", () => {
@@ -1249,6 +1292,15 @@ describe("pool size and cost helpers", () => {
     expect(parsePoolProviderOption("  ")).toBeUndefined()
     expect(parsePoolProviderOption(40)).toBeUndefined()
     expect(parsePoolProviderOption(undefined)).toBeUndefined()
+  })
+
+  test("benchmarkViews parses a positive count and clamps it", () => {
+    expect(parseBenchmarkViews(undefined).views).toBe(6)
+    expect(parseBenchmarkViews(4).views).toBe(4)
+    expect(parseBenchmarkViews(99).views).toBe(40)
+    expect(parseBenchmarkViews(0).views).toBe(6)
+    expect(parseBenchmarkViews("4").views).toBe(6)
+    expect(parseBenchmarkViews("4").warning).toContain("not a positive integer")
   })
 
   test("the stats catalog maps provider-local ids to canonical ids", () => {
