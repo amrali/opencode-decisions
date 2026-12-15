@@ -465,11 +465,25 @@ pin storage). Rationale worth remembering when extending it:
   hook as before, switches only when the picked provider changes, and
   caches the `(model, variant)` pick for a resolve hook that applies a
   same-provider pick with no switch row. The hook checks pin ownership so a
-  manual pick is never overridden, skips titles, and is a no-op when the
-  cache is empty or the provider differs. It is behind a runtime capability
+  manual pick is never overridden, skips titles on real-model selections
+  (parked entries rewrite titles too), and is a no-op when the cache is empty
+  or the provider differs. It is behind a runtime capability
   check; on older hosts the behavior degrades to the rest-on-the-pick flow.
   The picker shows `(auto:<model>@<variant>)` through a UI-only RPC event,
   since native `model-switched` rows now appear only on provider changes.
+- **Virtual auto effort** (2026-12-15): a variant id `auto` is registered on the
+  routing entries, their per-provider shadows, and real models (real models only
+  when the resolve hook is active: without it an `auto` pick would dispatch as
+  an effort value). It is a display-level resting level, never a judge option
+  (`routableEffortLevels` filters it) and never a provider effort value (the
+  resolve hook rewrites it to the cached concrete variant, including on titles;
+  cached picks and emergency targets drop it too). The resting model is
+  untouched: the only selection change that carries `auto` is a switch that
+  already happens, so enabling this adds no `model-switched` rows. On a
+  hand-picked model, selecting `auto` is the arming act for `effort.mode:
+  "always"`; the first routed turn goes through resolve rather than a variant
+  switch. A session already resting on a concrete level keeps it until its
+  next natural switch, so enabling the plugin mid-session needs no row either.
 - **Engagement gate rework** (after the entry's lived reality): originally
   auto routing engaged on every prompt of any session and used pins to
   detect foreign manual picks ("stand down until back at base"). The pin

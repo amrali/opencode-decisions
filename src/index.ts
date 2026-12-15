@@ -146,6 +146,7 @@ import {
   entryExitPin,
   pinOwnPick,
   pinVariantDrift,
+  AUTO_EFFORT_VARIANT,
   effortRoutingEnabled,
   anyProfileEffortAlways,
   effectiveEffortMode,
@@ -2664,14 +2665,31 @@ export default Plugin.define({
       return hit ? parsedEntryByKey.get(hit.key) ?? null : null
     }
     const pickKey = (sid: string): string => `route-pick/${sid}`
+    // A cached pick names a concrete (model, variant) target: the virtual auto
+    // level and the neutral default are dropped so neither can ever be served
+    // back to a provider as an effort value.
+    const cleanPick = (pick: {
+      providerID: string
+      modelID: string
+      variant?: string
+      entry?: string
+    }): { providerID: string; modelID: string; variant?: string; entry?: string } => ({
+      providerID: pick.providerID,
+      modelID: pick.modelID,
+      ...(pick.variant && pick.variant !== "default" && pick.variant !== AUTO_EFFORT_VARIANT
+        ? { variant: pick.variant }
+        : {}),
+      ...(pick.entry ? { entry: pick.entry } : {}),
+    })
     const rememberPick = async (
       sid: string,
       pick: { providerID: string; modelID: string; variant?: string; entry?: string },
     ): Promise<void> => {
       if (routePickCache.size > 1000) routePickCache.clear()
-      routePickCache.set(sid, pick)
+      const clean = cleanPick(pick)
+      routePickCache.set(sid, clean)
       try {
-        await (ctx as any).storage.set(pickKey(sid), pick)
+        await (ctx as any).storage.set(pickKey(sid), clean)
       } catch {}
     }
     const forgetPick = async (sid: string): Promise<void> => {
@@ -2892,7 +2910,9 @@ export default Plugin.define({
       emitDecisionEvent("route", {
         sessionID,
         model: ref ? `${ref.providerID}/${ref.modelID}` : "",
-        ...(ref?.variant && ref.variant !== "default" ? { variant: ref.variant } : {}),
+        ...(ref?.variant && ref.variant !== "default" && ref.variant !== AUTO_EFFORT_VARIANT
+          ? { variant: ref.variant }
+          : {}),
         ...(entry ? { entry: `${entry.providerID}/${entry.modelID}` } : {}),
       })
     }
@@ -3616,9 +3636,10 @@ export default Plugin.define({
 
     if (effortAlways || agentEffortAlways || routeEntries.length > 0) {
       // Register the pseudo-model entries so they appear in the TUI picker.
-      // They list no variants, their base URL points at a closed port so a
-      // direct invocation fails fast (fail-visible: the plugin routes away
-      // from every entry before any turn), and activation is static "enabled".
+      // Each lists the virtual auto effort variant, their base URL points at a
+      // closed port so a direct invocation fails fast (fail-visible: the
+      // plugin routes away from every entry before any turn), and activation
+      // is static "enabled".
       if (routeEntries.length > 0) {
         try {
           const entryProviderID = Provider.ID.make(AUTO_PROVIDER)
@@ -3634,6 +3655,7 @@ export default Plugin.define({
               models: routeEntries.map((entry) => ({
                 ...(Model.Info.default(entryProviderID, Model.ID.make(entry.modelID)) as Record<string, unknown>),
                 name: entry.title,
+                variants: [{ id: AUTO_EFFORT_VARIANT }],
               })),
             })
           })
@@ -3742,7 +3764,7 @@ export default Plugin.define({
                     Provider.ID.make(want.providerID),
                     Model.ID.make(want.modelID),
                   ) as Record<string, unknown>,
-                  { name: want.entry.title },
+                  { name: want.entry.title, variants: [{ id: AUTO_EFFORT_VARIANT }] },
                 )
               })
             }
@@ -4130,7 +4152,8 @@ export default Plugin.define({
           if (!routePickCache.has(String(event.sessionID))) {
             try {
               const stored = await (ctx as any).storage.get(pickKey(String(event.sessionID)))
-              if (stored?.providerID && stored?.modelID) routePickCache.set(String(event.sessionID), stored)
+              if (stored?.providerID && stored?.modelID)
+                routePickCache.set(String(event.sessionID), cleanPick(stored))
             } catch {}
           }
           // The cached pick is usable only when it belongs to the selection:
@@ -4376,7 +4399,22 @@ export default Plugin.define({
           // served ref is a non-runnable entry (no owned pick yet); a parked
           // shadow entry serving a remembered pick can be warm like any other.
           const cachedPick = ownedPick
-          const servedRef = servedModelRef(currentRef, cachedPick, onPinnedPick, atAutoEntry)
+          const rawServedRef = servedModelRef(currentRef, cachedPick, onPinnedPick, atAutoEntry)
+          // A resting `auto` variant is a display-level placeholder: the turn
+          // is judged on the concrete level the resolve hook will serve, not
+          // on the placeholder itself.
+          const servedRef =
+            rawServedRef.variant === AUTO_EFFORT_VARIANT
+              ? {
+                  ...rawServedRef,
+                  variant:
+                    cachedPick?.variant &&
+                    cachedPick.variant !== "default" &&
+                    cachedPick.variant !== AUTO_EFFORT_VARIANT
+                      ? cachedPick.variant
+                      : "default",
+                }
+              : rawServedRef
           const servedIsEntry = isEntryRef(registeredEntryRefs, servedRef)
           let cacheWarm = false
           if (!servedIsEntry && OPTIONS_CACHE_TTL_MS > 0) {
@@ -4642,9 +4680,12 @@ export default Plugin.define({
             // switchModel would add a row without changing what the turn runs.
             // A shadow entry is a same-provider selection too - that is why it
             // exists (resolve rejects cross-provider targets).
+            // Selecting the virtual auto variant on a hand-picked model is an
+            // explicit opt-in: it uses the same row-free resolve path as an
+            // already owned pick, even before this turn records its pin.
             const viaResolve =
               resolveHookActive &&
-              engaged &&
+              (engaged || currentRef.variant === AUTO_EFFORT_VARIANT) &&
               outcome.switchTo.providerID === currentRef.providerID &&
               (!isEntryRef(registeredEntryRefs, currentRef) || isShadowRef(registeredEntryRefs, currentRef))
             // A provider change parks on that provider's shadow entry instead
@@ -4663,7 +4704,14 @@ export default Plugin.define({
               if (!registeredEntryRefs.has(shadowKey)) await ensureShadowEntries([outcome.switchTo.providerID], entry)
               if (registeredEntryRefs.has(shadowKey)) {
                 parkPick = outcome.switchTo
-                outcome.switchTo = { providerID: outcome.switchTo.providerID, modelID: shadowID }
+                // The resting model is unchanged; only its effort becomes the
+                // virtual auto level. The switch row already exists, so this
+                // adds no transcript row. parkPick keeps the concrete level.
+                outcome.switchTo = {
+                  providerID: outcome.switchTo.providerID,
+                  modelID: shadowID,
+                  variant: AUTO_EFFORT_VARIANT,
+                }
                 outcome.recordPin = {
                   to: toRef(outcome.switchTo),
                   from: toRef(currentRef),
@@ -4699,12 +4747,22 @@ export default Plugin.define({
               }
               for (const target of targets) {
                 try {
+                  const targetIsEntry = isEntryRef(registeredEntryRefs, {
+                    providerID: target.providerID,
+                    id: target.modelID,
+                  })
+                  const targetVariant =
+                    target.variant &&
+                    target.variant !== "default" &&
+                    (target.variant !== AUTO_EFFORT_VARIANT || targetIsEntry)
+                      ? target.variant
+                      : undefined
                   await (ctx as any).session.switchModel({
                     sessionID: event.sessionID,
                     model: {
                       providerID: target.providerID,
                       id: target.modelID,
-                      ...(target.variant && target.variant !== "default" ? { variant: target.variant } : {}),
+                      ...(targetVariant ? { variant: targetVariant } : {}),
                     },
                   })
                   if (target !== outcome.switchTo) {
@@ -4752,7 +4810,11 @@ export default Plugin.define({
           // ours: the hook checks pin ownership before applying anything. A
           // hold or a kept pick falls back to the served model, not the
           // session selection, so a frozen same-provider pick is not reverted.
-          if (engaged && outcome && ["pair", "model", "effort"].includes(outcome.mode)) {
+          if (
+            (engaged || currentRef.variant === AUTO_EFFORT_VARIANT) &&
+            outcome &&
+            ["pair", "model", "effort"].includes(outcome.mode)
+          ) {
             // When the switch parked on a shadow entry, the served model is
             // the real pick, not the selection: resolve applies it per request.
             const applied: any = parkPick ?? outcome.switchTo ?? servedRef
@@ -4789,6 +4851,16 @@ export default Plugin.define({
             try {
               const sid = String(event?.sessionID ?? "")
               if (!sid) return
+              const current = event.model
+              const autoVariant = current?.variant === AUTO_EFFORT_VARIANT
+              // The virtual variant is a display-level placeholder: it must
+              // never reach a provider as an effort value. Without an owned
+              // pick supplying a concrete level, serve the model default.
+              const stripAuto = (): void => {
+                if (autoVariant && current?.providerID) {
+                  event.model = { providerID: current.providerID, id: current.id ?? current.modelID }
+                }
+              }
               let pick = routePickCache.get(sid)
               if (!pick) {
                 // A parked session survives reloads and wakes that bypass the
@@ -4797,27 +4869,43 @@ export default Plugin.define({
                 try {
                   const stored = await (ctx as any).storage.get(pickKey(sid))
                   if (stored?.providerID && stored?.modelID) {
-                    pick = stored
-                    routePickCache.set(sid, stored)
+                    pick = cleanPick(stored)
+                    routePickCache.set(sid, pick)
                   }
                 } catch {}
               }
-              if (!pick) return
-              const current = event.model
-              if (current?.providerID !== pick.providerID) return
+              if (!pick) {
+                stripAuto()
+                return
+              }
+              if (current?.providerID !== pick.providerID) {
+                stripAuto()
+                return
+              }
               const currentIsEntry = isEntryRef(registeredEntryRefs, current)
               // Legacy entries stay non-runnable; shadow entries are the main
               // apply path and must be rewritten to the picked real model -
               // including title requests, which would otherwise dispatch on
               // the entry.
-              if (currentIsEntry && !isShadowRef(registeredEntryRefs, current)) return
+              if (currentIsEntry && !isShadowRef(registeredEntryRefs, current)) {
+                stripAuto()
+                return
+              }
               // A pick recorded by another entry of the same provider (auto
               // vs auto-review) must not serve this selection; the prompt
               // hook's fail-safe and the wake step-off handle the turn.
               const currentEntry = currentIsEntry ? entryForRef(registeredEntryRefs, current) : null
-              if (currentEntry?.key && pick.entry && pick.entry !== currentEntry.key) return
+              if (currentEntry?.key && pick.entry && pick.entry !== currentEntry.key) {
+                stripAuto()
+                return
+              }
               // Real-model titles keep the old skip: no parked pick to apply.
-              if (!currentIsEntry && event?.kind === "title") return
+              // A selection carrying `auto` is the exception - the virtual
+              // variant must be rewritten on every request kind.
+              if (!currentIsEntry && event?.kind === "title" && !autoVariant) {
+                stripAuto()
+                return
+              }
               const currentRef: any = {
                 providerID: current.providerID,
                 modelID: current.id ?? current.modelID,
@@ -4833,16 +4921,24 @@ export default Plugin.define({
               // ownership record. A shadow selection is itself proof of
               // ownership - a manual pick moves the session off the entry.
               if (!currentIsEntry) {
-                if (!pinOwnPick(currentRef, pin)) return
+                if (!pinOwnPick(currentRef, pin)) {
+                  stripAuto()
+                  return
+                }
                 // A pick recorded by another entry (or a pin naming another
                 // entry) must not serve a real selection either.
                 const pinEntryKey = entryRefAt(pin?.entry)?.key
-                if (pinEntryKey && pick.entry && pinEntryKey !== pick.entry) return
+                if (pinEntryKey && pick.entry && pinEntryKey !== pick.entry) {
+                  stripAuto()
+                  return
+                }
               }
               const next: any = {
                 providerID: pick.providerID,
                 id: pick.modelID,
-                ...(pick.variant && pick.variant !== "default" ? { variant: pick.variant } : {}),
+                ...(pick.variant && pick.variant !== "default" && pick.variant !== AUTO_EFFORT_VARIANT
+                  ? { variant: pick.variant }
+                  : {}),
               }
               // The route is applied even when it resolves to the current
               // model: report it before the no-op return so the footer still
@@ -4857,6 +4953,10 @@ export default Plugin.define({
                 return
               event.model = next
             } catch (err: any) {
+              const bad = event?.model
+              if (bad?.variant === AUTO_EFFORT_VARIANT && bad?.providerID) {
+                event.model = { providerID: bad.providerID, id: bad.id ?? bad.modelID }
+              }
               console.error(`[decision] resolve: skipped (${String(err?.message ?? err)})`)
             }
           })
@@ -4864,6 +4964,31 @@ export default Plugin.define({
           console.log("[decision] route: model.resolve hook active (same-provider picks)")
         } catch (err: any) {
           console.error(`[decision] route: model.resolve hook unavailable (${String(err?.message ?? err)}) - switchModel only`)
+        }
+      }
+      // The virtual auto effort is selectable on every model, including a
+      // hand-picked one: selecting it is how `effort.mode: always` is armed.
+      // Only hosts with the resolve hook get it on real models - elsewhere an
+      // `auto` selection would dispatch to the provider as an effort value.
+      // Entries and shadows list it unconditionally (the fail-safe moves off
+      // them before any request). The transform replays on registry rebuilds,
+      // so providers registering after setup get the variant too. It is never
+      // offered to the judge (routableEffortLevels filters it).
+      if (resolveHookActive) {
+        try {
+          await (ctx as any).model.transform((editor: any) => {
+            if (typeof editor.list !== "function") return
+            for (const model of editor.list()) {
+              const variants: any[] = Array.isArray(model.variants) ? model.variants : []
+              if (
+                variants.some((v: any) => (typeof v?.id === "string" ? v.id : String(v)) === AUTO_EFFORT_VARIANT)
+              )
+                continue
+              model.variants = [...variants, { id: AUTO_EFFORT_VARIANT }]
+            }
+          })
+        } catch (err: any) {
+          console.error(`[decision] route: auto variant registration failed (${String(err?.message ?? err)})`)
         }
       }
     }
@@ -6609,8 +6734,8 @@ export default Plugin.define({
           try {
             const stored = await (ctx as any).storage.get(pickKey(String(sessionID)))
             if (stored?.providerID && stored?.modelID) {
-              wakePick = stored
-              routePickCache.set(String(sessionID), stored)
+              wakePick = cleanPick(stored)
+              routePickCache.set(String(sessionID), wakePick)
             }
           } catch {}
         }

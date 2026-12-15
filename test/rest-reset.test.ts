@@ -38,7 +38,16 @@ process.env.XDG_DATA_HOME = `/tmp/decision-nostore-${process.pid}`
 const AUTO = { providerID: "opencode-decisions", id: "auto" }
 const SESSION = "ses_rest"
 
-function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: boolean; effort?: any; context?: any[] } = {}) {
+function makeHost(opts: {
+  catalog?: any[]
+  candidates?: string[]
+  compaction?: boolean
+  effort?: any
+  context?: any[]
+  modelEditor?: any
+  providerEditor?: any
+  noResolveHook?: boolean
+} = {}) {
   const calls: Array<{ providerID: string; id: string; variant?: string }> = []
   const store = new Map<string, any>()
   const hooks = new Map<string, (event: any) => Promise<void>>()
@@ -78,6 +87,9 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
     },
     session: {
       hook: async (name: string, fn: any) => {
+        if (opts.noResolveHook && name === "experimental.model.resolve") {
+          throw new Error("model.resolve unsupported")
+        }
         hooks.set(name, fn)
         return undefined
       },
@@ -103,10 +115,10 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
     model: {
       list: async () => ({ data: opts.catalog ?? [{ providerID: "munito", id: "cheap", variants: [] }] }),
       get: async () => null,
-      transform: async (cb: any) => cb(noopEditor),
+      transform: async (cb: any) => cb(opts.modelEditor ?? noopEditor),
     },
     provider: {
-      transform: async (cb: any) => cb({ ...noopEditor, add: () => {} }),
+      transform: async (cb: any) => cb(opts.providerEditor ?? { ...noopEditor, add: () => {} }),
       get: async () => null,
       list: async () => [],
     },
@@ -227,25 +239,33 @@ describe("rest on the routed pick", () => {
         ],
       })
       await host.firePrompt("big refactor")
-      expect(host.calls).toEqual([{ providerID: "zeta", id: "decision-auto" }])
-      expect(host.model()).toMatchObject({ providerID: "zeta", id: "decision-auto" })
+      // The resting model is unchanged; only its effort becomes the virtual
+      // auto level, so the existing switch row now carries that variant.
+      expect(host.calls).toEqual([{ providerID: "zeta", id: "decision-auto", variant: "auto" }])
+      expect(host.model()).toMatchObject({ providerID: "zeta", id: "decision-auto", variant: "auto" })
       expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({
         providerID: "zeta",
         modelID: "flagship",
       })
       expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
-        to: { providerID: "zeta", id: "decision-auto" },
+        to: { providerID: "zeta", id: "decision-auto", variant: "auto" },
         entry: { providerID: "opencode-decisions", modelID: "auto" },
       })
 
       // The parked selection is rewritten to the remembered pick per request.
-      const resolveEvent: any = {
-        sessionID: SESSION,
-        kind: "primary",
-        model: { providerID: "zeta", id: "decision-auto" },
+      // It carries the virtual auto effort, which must never reach the provider.
+      for (const kind of ["primary", "title", "compaction", "generate"]) {
+        const resolveEvent: any = {
+          sessionID: SESSION,
+          kind,
+          model: { providerID: "zeta", id: "decision-auto", variant: "auto" },
+        }
+        await host.fireResolve(resolveEvent)
+        expect(resolveEvent.model).toMatchObject({ providerID: "zeta", id: "flagship" })
+        expect(resolveEvent.model.variant).not.toBe("auto")
       }
-      await host.fireResolve(resolveEvent)
-      expect(resolveEvent.model).toMatchObject({ providerID: "zeta", id: "flagship" })
+      // No extra switch rows: the resting model never changed.
+      expect(host.calls).toHaveLength(1)
     } finally {
       ROUTE_PICK = undefined
       if (savedBin === undefined) delete process.env.OPENCODE_BIN
@@ -659,5 +679,156 @@ describe("rest on the routed pick", () => {
       to: { providerID: "munito", id: "cheap" },
       entry: { providerID: "opencode-decisions", modelID: "auto" },
     })
+  })
+
+  test("the virtual auto variant is registered on entries and real models", async () => {
+    const models: any[] = [
+      { providerID: "munito", id: "cheap", variants: [{ id: "low" }, { id: "high" }] },
+      { providerID: "zeta", id: "flagship", variants: [] },
+    ]
+    const modelEditor = {
+      list: () => models,
+      update: (providerID: string, id: string, update: (m: any) => void) => {
+        let model = models.find((m) => m.providerID === providerID && m.id === id)
+        if (!model) {
+          model = { providerID, id, variants: [] }
+          models.push(model)
+        }
+        update(model)
+      },
+    }
+    let registered: any[] = []
+    const providerEditor = {
+      add: (input: any) => {
+        registered = input.models
+      },
+      list: () => [],
+      get: () => undefined,
+      update: () => {},
+      remove: () => {},
+      set: () => {},
+      default: () => {},
+    }
+    await boot({
+      candidates: ["munito/cheap", "zeta/flagship"],
+      catalog: models,
+      modelEditor,
+      providerEditor,
+    })
+    for (const entry of registered) {
+      expect(entry.variants).toContainEqual({ id: "auto" })
+    }
+    for (const model of models) {
+      expect(model.variants).toContainEqual({ id: "auto" })
+    }
+    // Shadow entries under real providers carry it too.
+    for (const id of ["decision-auto", "decision-auto-review"]) {
+      for (const providerID of ["munito", "zeta"]) {
+        const shadow = models.find((m) => m.providerID === providerID && m.id === id)
+        if (shadow) expect(shadow.variants).toContainEqual({ id: "auto" })
+      }
+    }
+  })
+
+  test("auto armed on a hand-picked model routes through resolve with no switch row", async () => {
+    const cliDir = mkdtempSync(join(tmpdir(), "decision-auto-effort-cli-"))
+    const cliBin = join(cliDir, "opencode")
+    writeFileSync(
+      cliBin,
+      `#!/bin/sh\nprintf '%s' '[{"integrationID":"opencode","active":true,"value":{"type":"key","key":"test-key"}}]'\n`,
+    )
+    chmodSync(cliBin, 0o755)
+    const savedBin = process.env.OPENCODE_BIN
+    const savedXdg = process.env.XDG_DATA_HOME
+    process.env.OPENCODE_BIN = cliBin
+    process.env.XDG_DATA_HOME = cliDir
+    EFFORT_PICK = "high"
+    try {
+      const host = await boot({
+        effort: { mode: "always" },
+        candidates: ["munito/cheap"],
+        catalog: [{ providerID: "munito", id: "cheap", variants: ["low", "high"] }],
+        // The user's own selection of the virtual auto level is a transcript
+        // row on a real host; it must arm routing, not read as a foreign pick.
+        context: [
+          {
+            type: "model-switched",
+            model: { providerID: "munito", id: "cheap", variant: "auto" },
+            previous: { providerID: "munito", id: "cheap" },
+          },
+        ],
+      })
+      // The user selected the virtual auto effort on their own model.
+      const selection = { providerID: "munito", id: "cheap", variant: "auto" }
+      host.setModel(selection)
+      await host.firePrompt("route the effort only")
+      expect(host.calls).toHaveLength(0)
+      expect(host.store.get(`effort-pin/${SESSION}`)).toMatchObject({ to: selection })
+      expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({ variant: "high" })
+
+      // A later prompt on the same auto selection keeps routing (no stand-down).
+      await host.firePrompt("again")
+      expect(host.calls).toHaveLength(0)
+      expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({ variant: "high" })
+
+      for (const kind of ["primary", "title", "compaction", "generate"]) {
+        const event: any = { sessionID: SESSION, kind, model: { ...selection } }
+        await host.fireResolve(event)
+        expect(event.model).toMatchObject({ providerID: "munito", id: "cheap", variant: "high" })
+      }
+      expect(host.calls).toHaveLength(0)
+    } finally {
+      EFFORT_PICK = undefined
+      if (savedBin === undefined) delete process.env.OPENCODE_BIN
+      else process.env.OPENCODE_BIN = savedBin
+      if (savedXdg === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = savedXdg
+      rmSync(cliDir, { recursive: true, force: true })
+    }
+  })
+
+  test("a virtual auto variant never reaches a provider without an owned pick", async () => {
+    const host = await boot()
+    const event: any = {
+      sessionID: SESSION,
+      kind: "primary",
+      model: { providerID: "munito", id: "cheap", variant: "auto" },
+    }
+    await host.fireResolve(event)
+    expect(event.model).toEqual({ providerID: "munito", id: "cheap" })
+    expect(host.calls).toHaveLength(0)
+  })
+
+  test("a stored pick carrying the virtual auto variant is sanitized on read", async () => {
+    const host = await boot()
+    const selection = { providerID: "munito", id: "cheap", variant: "auto" }
+    host.store.set(`route-pick/${SESSION}`, { providerID: "munito", modelID: "cheap", variant: "auto" })
+    host.store.set(`route-pin/${SESSION}`, { to: selection, from: selection })
+    for (const kind of ["primary", "title"]) {
+      const event: any = {
+        sessionID: SESSION,
+        kind,
+        model: { ...selection },
+      }
+      await host.fireResolve(event)
+      expect(event.model).toEqual({ providerID: "munito", id: "cheap" })
+    }
+  })
+
+  test("a host without the resolve hook does not register auto on real models", async () => {
+    const models: any[] = [
+      { providerID: "munito", id: "cheap", variants: ["low", "high"] },
+      { providerID: "zeta", id: "flagship", variants: [] },
+    ]
+    const modelEditor = { list: () => models, update: () => {} }
+    const host = await boot({
+      candidates: ["munito/cheap", "zeta/flagship"],
+      catalog: models,
+      modelEditor,
+      noResolveHook: true,
+    })
+    expect(host.hasHook("experimental.model.resolve")).toBe(false)
+    expect(models[0].variants).toEqual(["low", "high"])
+    expect(models[1].variants).toEqual([])
   })
 })

@@ -390,6 +390,12 @@ export function fromHostDecisionAnswers(answers: unknown): Record<string, any> {
 
 export const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
+/** Virtual reasoning variant shown as the resting effort of a routed session.
+ * It is never offered to the judge and is rewritten to the judged concrete
+ * level per request by experimental.model.resolve, so it never reaches a
+ * provider as an effort value. */
+export const AUTO_EFFORT_VARIANT = "auto"
+
 /** The levels the router may switch to. `none` is the host's thinking-off
  * toggle id, not an effort value: OpenCode replays a switch away from it as
  * `output_config.effort: "none"` on the next request, which Anthropic
@@ -2777,7 +2783,10 @@ export function normalizeRef(ref: { providerID: string; modelID: string; variant
   modelID: string
   variant?: string | undefined
 } {
-  const variant = ref.variant && ref.variant !== "default" ? ref.variant : undefined
+  const variant =
+    ref.variant && ref.variant !== "default" && ref.variant !== AUTO_EFFORT_VARIANT
+      ? ref.variant
+      : undefined
   return variant ? { providerID: ref.providerID, modelID: ref.modelID, variant } : { providerID: ref.providerID, modelID: ref.modelID }
 }
 
@@ -2843,7 +2852,10 @@ export function entryExitPin(
   from?: { providerID?: string; id?: string; modelID?: string; variant?: string },
 ): PinRecord {
   const modelID = to?.id ?? to?.modelID ?? ""
-  const variant = typeof to?.variant === "string" && to.variant !== "default" ? to.variant : undefined
+  const variant =
+    typeof to?.variant === "string" && to.variant !== "default" && to.variant !== AUTO_EFFORT_VARIANT
+      ? to.variant
+      : undefined
   const fromID = from?.id ?? from?.modelID ?? entry.modelID
   return {
     to: { providerID: to?.providerID ?? "", id: modelID, ...(variant ? { variant } : {}) },
@@ -2883,7 +2895,10 @@ export function emergencyRealModel(
     if (enabledProviders && !enabledProviders.has(ref.providerID)) return undefined
     if (allowed && !allowed.has(candidateKey({ providerID: ref.providerID, modelID }))) return undefined
     const variant =
-      typeof ref?.variant === "string" && ref.variant.trim() !== "" && ref.variant !== "default"
+      typeof ref?.variant === "string" &&
+      ref.variant.trim() !== "" &&
+      ref.variant !== "default" &&
+      ref.variant !== AUTO_EFFORT_VARIANT
         ? ref.variant.trim()
         : undefined
     return variant ? { providerID: ref.providerID, modelID, variant } : { providerID: ref.providerID, modelID }
@@ -3576,16 +3591,21 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     const current = currentVariant.toLowerCase()
     const last = input.lastSwitch
     if (last && !pinMatches(last, input.pin)) {
-      if ((last.to?.variant ?? "default") === "default") {
-        logs.push("[decision] effort: back to default - auto re-enabled")
-        return { mode: "rearm", logs, errors, rearm: true }
-      }
-      const picked = String(last.to?.variant ?? "?")
-      return {
-        mode: "stand",
-        pickedLabel: picked,
-        logs: [`[decision] effort: manual pick ${picked} - auto stood down until Default`],
-        errors,
+      const lastVariant = last.to?.variant
+      // Selecting the virtual auto effort on a hand-picked model arms effort
+      // routing there; it is not a foreign concrete pick that stands down.
+      if (lastVariant !== AUTO_EFFORT_VARIANT) {
+        if ((lastVariant ?? "default") === "default") {
+          logs.push("[decision] effort: back to default - auto re-enabled")
+          return { mode: "rearm", logs, errors, rearm: true }
+        }
+        const picked = String(lastVariant ?? "?")
+        return {
+          mode: "stand",
+          pickedLabel: picked,
+          logs: [`[decision] effort: manual pick ${picked} - auto stood down until Default`],
+          errors,
+        }
       }
     }
     if (levels.length === 1) {

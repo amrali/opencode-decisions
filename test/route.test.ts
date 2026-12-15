@@ -321,6 +321,21 @@ describe("routeTurn: legacy effort flow (model routing off)", () => {
     expect(rearm.mode).toBe("rearm")
   })
 
+  test("selecting the virtual auto variant judges instead of standing down", async () => {
+    let calls = 0
+    const outcome = await turn(config, {
+      current: { providerID: "acme", modelID: "base", variant: "auto" },
+      lastSwitch: { to: { providerID: "acme", id: "base", variant: "auto" }, from: { providerID: "acme", id: "base" } },
+      judge: async () => {
+        calls++
+        return { answers: { effort: { choice: "high", confidence: 0.9 } } }
+      },
+    })
+    expect(calls).toBe(1)
+    expect(outcome.mode).toBe("effort")
+    expect(outcome.switchTo).toEqual({ providerID: "acme", modelID: "base", variant: "high" })
+  })
+
   test("malformed answers keep the current variant", async () => {
     const outcome = await turn(config, {
       judge: async () => ({ answers: { effort: { choice: "banana", confidence: 0.9 } } }),
@@ -905,6 +920,17 @@ describe("emergencyRealModel", () => {
         from: { providerID: "delta", id: "zai-org/glm-5.3-flash", variant: "medium" },
       }),
     ).toEqual({ providerID: "delta", modelID: "zai-org/glm-5.3-flash", variant: "medium" })
+  })
+
+  test("drops the virtual auto variant from emergency targets", () => {
+    const rows = [{ type: "model-switched", model: { providerID: "acme", id: "fast", variant: "auto" } }]
+    expect(emergencyRealModel(rows, PSEUDO, null)).toEqual({ providerID: "acme", modelID: "fast" })
+    expect(
+      emergencyRealModel([], PSEUDO, {
+        to: { providerID: PSEUDO, id: "auto" },
+        from: { providerID: "acme", id: "fast", variant: "auto" },
+      }),
+    ).toEqual({ providerID: "acme", modelID: "fast" })
   })
 
   test("skips a pin parked from the pseudo form itself, falls back to rows", () => {
