@@ -103,10 +103,14 @@ import {
   deploymentFingerprint,
   fromHostDecisionAnswers,
   toHostDecisionQuestions,
+  CONSOLE_GO_STATUS_URL,
   GO_LIMITS_URL,
   GO_PLANS,
+  GO_USAGE_URL,
   goAllowanceFactor,
   inputPriceHint,
+  parseGoPlanStatus,
+  parseGoUsage,
   inlineScreenFailure,
   lookupPermission,
   normalizePickerModels,
@@ -152,6 +156,8 @@ import {
   effectiveEffortMode,
   type EffortMode,
   type GoPlan,
+  type GoPlanOption,
+  type GoUsage,
   idleSessionID,
   idleCompactionDue,
   idleCompactionSkip,
@@ -747,9 +753,10 @@ let OPTIONS_FALLBACKS: string[] = []
 // Default deployment: the OpenCode Console System One route. Other deployments
 // are reached by "<provider>/<id>" refs resolved from the OpenCode provider
 // registry (settings.baseURL + /systemone), including custom local providers.
-/** The selected OpenCode Go plan (the `goPlan` plugin option, base plan by
- * default). Decides which plan's monthly allowances are read. */
-let OPTIONS_GO_PLAN: GoPlan = "go"
+/** The selected OpenCode Go plan (the `goPlan` plugin option): `"auto"`
+ * detects the plan from the active Console account, falling back to the base
+ * plan. Decides which plan's monthly allowances are read. */
+let OPTIONS_GO_PLAN: GoPlanOption = "auto"
 /** The `poolProvider` option: restricts the pool to one host provider's
  * catalog; undefined keeps every enabled provider. */
 let OPTIONS_POOL_PROVIDER: string | undefined = undefined
@@ -1498,10 +1505,11 @@ async function fetchDecisionIndex(ctx: any): Promise<void> {
 // Public usage leaderboard (the statistics behind opencode.ai/data)
 // ---------------------------------------------------------------------------
 
-// The default routing pool ranks the OpenCode Console catalog by the public
-// usage leaderboard. One fetch per process (the data updates hourly; a
-// process-lifetime snapshot is enough), bounded at 10 s, answered from a
-// storage snapshot when opencode.ai is unreachable, then empty - fail open to
+// The default routing pool ranks the session's live chat catalog across every
+// enabled provider by the public usage leaderboard. One fetch per process
+// (the data updates hourly; a process-lifetime snapshot is enough), bounded
+// at 10 s, answered from a storage snapshot when opencode.ai is unreachable,
+// then empty - fail open to
 // cost-only ranking. The prompt path kicks this off without awaiting it (a
 // first turn ranks by cost instead of stalling); /decision-status awaits it so the
 // panel shows the ranking the next turn uses.
@@ -1626,32 +1634,265 @@ async function loadLeaderboard(ctx: any): Promise<void> {
 // degradation stays visible without writing a transcript row.
 const GO_LIMITS_TTL = 24 * 60 * 60_000
 const GO_LIMITS_RETRY = 60 * 60_000
+const GO_PLAN_TTL = 60 * 60_000
+const GO_PLAN_RETRY = 15 * 60_000
+const GO_USAGE_TTL = 60_000
+const GO_USAGE_RETRY = 5 * 60_000
 let GO_LIMITS = new Map<string, number>()
 let GO_LIMITS_PLAN: GoPlan | undefined = undefined
 let GO_LIMITS_AT = 0
 let GO_LIMITS_FAILED_AT = 0
 let GO_LIMITS_INFLIGHT: Promise<void> | undefined = undefined
+let GO_LIMITS_INFLIGHT_PLAN: GoPlan | undefined = undefined
+let GO_LIMITS_EPOCH = 0
+let GO_DETECTED_PLAN: GoPlan | undefined = undefined
+let GO_PLAN_AT = 0
+let GO_PLAN_FAILED_AT = 0
+let GO_PLAN_WARNED = false
+let GO_PLAN_INFLIGHT: Promise<void> | undefined = undefined
+let GO_USAGE: GoUsage | undefined = undefined
+let GO_USAGE_AT = 0
+let GO_USAGE_FAILED_AT = 0
+let GO_USAGE_INFLIGHT: Promise<void> | undefined = undefined
+let GO_STATUS_EPOCH = 0
 
 /** Optional UI-only warning sink (the decision-config `warning` event). */
 type WarningSink = (message: string) => void
 
-async function loadGoLimits(warn?: WarningSink): Promise<void> {
-  const plan = OPTIONS_GO_PLAN
+function resolvedGoPlan(): GoPlan {
+  if (OPTIONS_GO_PLAN !== "auto") return OPTIONS_GO_PLAN
+  return GO_DETECTED_PLAN ?? "go"
+}
+
+function goPlanSource(): "api" | "option" | "default" {
+  if (OPTIONS_GO_PLAN !== "auto") return "option"
+  return GO_DETECTED_PLAN ? "api" : "default"
+}
+
+function goUsageFresh(now: number): boolean {
+  if (!GO_USAGE) return false
+  if (GO_USAGE.limited) {
+    const reset = GO_USAGE.resetsAt ? Date.parse(GO_USAGE.resetsAt) : NaN
+    if (Number.isFinite(reset)) return reset > now
+  }
+  return now - GO_USAGE_AT < GO_USAGE_TTL
+}
+
+/** Credential changes (login, account/org switch) invalidate the detected Go
+ * plan and usage state along with the cached store credential. */
+function clearGoStatusCache(): void {
+  GO_STATUS_EPOCH += 1
+  GO_DETECTED_PLAN = undefined
+  GO_PLAN_AT = 0
+  GO_PLAN_FAILED_AT = 0
+  GO_PLAN_WARNED = false
+  GO_PLAN_INFLIGHT = undefined
+  GO_USAGE = undefined
+  GO_USAGE_AT = 0
+  GO_USAGE_FAILED_AT = 0
+  GO_USAGE_INFLIGHT = undefined
+}
+
+/** The active Console org id for an OAuth session's Console API calls, from
+ * the host's experimental Console API when available. Best effort: an older
+ * host or failed read yields undefined. */
+async function consoleOrgID(ctx: any): Promise<string | undefined> {
+  try {
+    const domain = (ctx as any)?.experimental?.console ?? (ctx as any)?.client?.experimental?.console
+    if (typeof domain?.listOrgs !== "function") return undefined
+    const result = await domain.listOrgs({})
+    const body = result?.data ?? result
+    const orgs = body?.orgs
+    if (!Array.isArray(orgs)) return undefined
+    const active = orgs.find(
+      (org: any) => org?.active === true && typeof org?.orgID === "string" && org.orgID !== "",
+    )
+    return active?.orgID
+  } catch {
+    return undefined
+  }
+}
+
+/** Detects the Go plan when `goPlan` is `"auto"` by reading the Console Go
+ * status `product` field. 401/403/404 (no Console Go account or an unsupported
+ * endpoint) fall back quietly; network/5xx failures log and raise one warning
+ * per failure streak and keep the last detected plan. A successful response
+ * naming no Go product clears the detected plan (base default applies). */
+async function loadGoPlan(ctx: any, warn?: WarningSink): Promise<void> {
+  if (OPTIONS_GO_PLAN !== "auto") return
   const now = Date.now()
+  if (GO_PLAN_AT > 0 && now - GO_PLAN_AT < GO_PLAN_TTL) return
+  if (now - GO_PLAN_FAILED_AT < GO_PLAN_RETRY) return
+  if (GO_PLAN_INFLIGHT) return GO_PLAN_INFLIGHT
+  const epoch = GO_STATUS_EPOCH
+  const run = (async () => {
+    try {
+      const credential = await loadCliStoreCredential("opencode")
+      if (epoch !== GO_STATUS_EPOCH) return
+      if (!credential) {
+        GO_PLAN_FAILED_AT = Date.now()
+        return
+      }
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${credential.key}`,
+        Accept: "application/json",
+      }
+      if (credential.type === "oauth") {
+        const orgID = await consoleOrgID(ctx)
+        if (epoch !== GO_STATUS_EPOCH) return
+        if (orgID) headers["x-org-id"] = orgID
+      }
+      const response = await fetch(CONSOLE_GO_STATUS_URL, {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (epoch !== GO_STATUS_EPOCH) return
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+          GO_PLAN_FAILED_AT = Date.now()
+          return
+        }
+        throw new Error(`opencode.ai answered ${response.status}`)
+      }
+      const plan = parseGoPlanStatus(await response.json())
+      if (epoch !== GO_STATUS_EPOCH) return
+      if (!plan) {
+        if (GO_DETECTED_PLAN !== undefined) {
+          GO_DETECTED_PLAN = undefined
+          console.log(`[decision] route: Go plan no longer detected - using "${resolvedGoPlan()}"`)
+        }
+        GO_DETECTED_PLAN = undefined
+        GO_PLAN_AT = Date.now()
+        GO_PLAN_FAILED_AT = 0
+        GO_PLAN_WARNED = false
+        return
+      }
+      if (GO_DETECTED_PLAN !== plan) {
+        console.log(`[decision] route: Go plan detected: ${plan} (from Console status)`)
+      }
+      GO_DETECTED_PLAN = plan
+      GO_PLAN_AT = Date.now()
+      GO_PLAN_FAILED_AT = 0
+      GO_PLAN_WARNED = false
+    } catch (err) {
+      if (epoch !== GO_STATUS_EPOCH) return
+      GO_PLAN_FAILED_AT = Date.now()
+      const live = String((err as Error)?.message ?? err)
+      console.log(`[decision] route: Go plan detection unavailable (${live}) - using "${resolvedGoPlan()}"`)
+      if (!GO_PLAN_WARNED) {
+        GO_PLAN_WARNED = true
+        warn?.(`Go plan detection unavailable (${live}) - using "${resolvedGoPlan()}"`)
+      }
+    } finally {
+      if (epoch === GO_STATUS_EPOCH) GO_PLAN_INFLIGHT = undefined
+    }
+  })()
+  GO_PLAN_INFLIGHT = run
+  return run
+}
+
+/** Refreshes the Go usage meters from the documented usage endpoint. Any
+ * rate-limited meter suspends the allowance discount (list price applies)
+ * and warns once on the transition. Cached 60 s while active, until the
+ * limited meter's reset while exhausted. */
+async function loadGoUsage(warn?: WarningSink): Promise<void> {
+  const now = Date.now()
+  if (GO_USAGE?.limited) {
+    const reset = GO_USAGE.resetsAt ? Date.parse(GO_USAGE.resetsAt) : NaN
+    if (Number.isFinite(reset) && now >= reset) {
+      GO_USAGE = undefined
+      GO_USAGE_AT = 0
+    }
+  }
+  if (goUsageFresh(now)) return
+  if (now - GO_USAGE_FAILED_AT < GO_USAGE_RETRY) return
+  if (GO_USAGE_INFLIGHT) return GO_USAGE_INFLIGHT
+  const epoch = GO_STATUS_EPOCH
+  const run = (async () => {
+    try {
+      const credential = await loadCliStoreCredential("opencode")
+      if (epoch !== GO_STATUS_EPOCH) return
+      if (!credential) {
+        GO_USAGE_FAILED_AT = Date.now()
+        return
+      }
+      const response = await fetch(GO_USAGE_URL, {
+        headers: { Authorization: `Bearer ${credential.key}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (epoch !== GO_STATUS_EPOCH) return
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+          GO_USAGE_FAILED_AT = Date.now()
+          return
+        }
+        throw new Error(`opencode.ai answered ${response.status}`)
+      }
+      const usage = parseGoUsage(await response.json())
+      if (epoch !== GO_STATUS_EPOCH) return
+      if (!usage) throw new Error("unreadable Go usage response")
+      const wasLimited = GO_USAGE?.limited === true
+      GO_USAGE = usage
+      GO_USAGE_AT = Date.now()
+      GO_USAGE_FAILED_AT = 0
+      if (usage.limited && !wasLimited) {
+        const until = usage.resetsAt ? ` until ${usage.resetsAt}` : ""
+        console.log(`[decision] route: Go plan usage limit reached - Go models priced at list price${until}`)
+        warn?.(`Go plan usage limit reached - Go models priced at list price${until}`)
+      } else if (!usage.limited && wasLimited) {
+        console.log(`[decision] route: Go plan usage available again`)
+      }
+    } catch (err) {
+      if (epoch !== GO_STATUS_EPOCH) return
+      GO_USAGE_FAILED_AT = Date.now()
+      console.log(
+        `[decision] route: Go usage unavailable (${String((err as Error)?.message ?? err)}) - keeping allowance state`,
+      )
+    } finally {
+      if (epoch === GO_STATUS_EPOCH) GO_USAGE_INFLIGHT = undefined
+    }
+  })()
+  GO_USAGE_INFLIGHT = run
+  return run
+}
+
+async function loadGoLimits(warn?: WarningSink): Promise<void> {
+  const plan = resolvedGoPlan()
+  const now = Date.now()
+  if (GO_LIMITS_PLAN !== undefined && GO_LIMITS_PLAN !== plan) {
+    // A plan change must not keep serving the previous plan's table while the
+    // new one is fetched: consume nothing until it lands (list-price fallback).
+    GO_LIMITS = new Map()
+    GO_LIMITS_PLAN = undefined
+    GO_LIMITS_AT = 0
+    GO_LIMITS_FAILED_AT = 0
+    GO_LIMITS_EPOCH += 1
+  }
+  if (GO_LIMITS_INFLIGHT && GO_LIMITS_INFLIGHT_PLAN !== plan) {
+    // Do not join a fetch that was started for another plan; its response must
+    // not land as the current plan's table or block the new fetch.
+    GO_LIMITS_EPOCH += 1
+    GO_LIMITS_INFLIGHT = undefined
+    GO_LIMITS_INFLIGHT_PLAN = undefined
+  }
   if (GO_LIMITS.size > 0 && GO_LIMITS_PLAN === plan && now - GO_LIMITS_AT < GO_LIMITS_TTL) return
   if (GO_LIMITS_PLAN === plan && now - GO_LIMITS_FAILED_AT < GO_LIMITS_RETRY) return
   if (GO_LIMITS_INFLIGHT) return GO_LIMITS_INFLIGHT
-  GO_LIMITS_INFLIGHT = (async () => {
+  const epoch = GO_LIMITS_EPOCH
+  const run = (async () => {
     try {
       const response = await fetch(GO_LIMITS_URL, { signal: AbortSignal.timeout(10_000) })
+      if (epoch !== GO_LIMITS_EPOCH) return
       if (!response.ok) throw new Error(`opencode.ai answered ${response.status}`)
       const limits = parseGoMonthlyLimits(await response.json(), plan)
+      if (epoch !== GO_LIMITS_EPOCH) return
       if (limits.size === 0) throw new Error(`no ${plan} monthly limits in the Go models endpoint`)
       GO_LIMITS = limits
       GO_LIMITS_PLAN = plan
       GO_LIMITS_AT = Date.now()
       console.log(`[decision] route: Go monthly limits live (${plan}: ${limits.size} models)`)
     } catch (err) {
+      if (epoch !== GO_LIMITS_EPOCH) return
       GO_LIMITS_FAILED_AT = Date.now()
       const live = String((err as Error)?.message ?? err)
       console.log(
@@ -1659,10 +1900,22 @@ async function loadGoLimits(warn?: WarningSink): Promise<void> {
       )
       warn?.(`Go ${plan} monthly limits unavailable (${live}) - ranking Go models by list price`)
     } finally {
-      GO_LIMITS_INFLIGHT = undefined
+      if (epoch === GO_LIMITS_EPOCH) {
+        GO_LIMITS_INFLIGHT = undefined
+        GO_LIMITS_INFLIGHT_PLAN = undefined
+      }
     }
   })()
-  return GO_LIMITS_INFLIGHT
+  GO_LIMITS_INFLIGHT = run
+  GO_LIMITS_INFLIGHT_PLAN = plan
+  return run
+}
+
+/** Refreshes Go plan detection, usage state and the effective plan's monthly
+ * limits. Prompt paths run it unawaited; /decision-status awaits it. */
+async function loadGoState(ctx: any, warn?: WarningSink): Promise<void> {
+  await loadGoPlan(ctx, warn)
+  await Promise.all([loadGoLimits(warn), loadGoUsage(warn)])
 }
 
 // ---------------------------------------------------------------------------
@@ -1771,7 +2024,8 @@ async function loadBenchmarks(ctx: any): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Default routing pools: Console catalog, ranked by public usage
+// Default routing pools: session chat catalog across enabled providers,
+// ranked by public usage
 // ---------------------------------------------------------------------------
 
 // The workspace privacy switches that decide whether free and training-consent
@@ -2405,13 +2659,17 @@ export default Plugin.define({
     const goPlanOption = parseGoPlanOption(o.goPlan)
     if (o.goPlan !== undefined && !goPlanOption) {
       console.log(
-        `[decision] goPlan: ${JSON.stringify(o.goPlan)} is not one of "go", "go-plus", "go-teams" - keeping "${OPTIONS_GO_PLAN}"`,
+        `[decision] goPlan: ${JSON.stringify(o.goPlan)} is not one of "auto", "go", "go-plus", "go-teams" - keeping "${OPTIONS_GO_PLAN}"`,
       )
     } else if (goPlanOption && goPlanOption !== OPTIONS_GO_PLAN) {
       // A plan switch must not keep serving the previous plan's table when the
       // refresh fails: drop the cache so consumption falls back to list price.
       GO_LIMITS = new Map()
+      GO_LIMITS_PLAN = undefined
       GO_LIMITS_AT = 0
+      GO_LIMITS_FAILED_AT = 0
+      GO_LIMITS_EPOCH += 1
+      if (goPlanOption === "auto") clearGoStatusCache()
       OPTIONS_GO_PLAN = goPlanOption
       console.log(`[decision] goPlan: ${goPlanOption} (from plugin options)`)
     }
@@ -2562,6 +2820,7 @@ export default Plugin.define({
               if (controller.signal.aborted) return
               seen += 1
               clearCliStoreCredentials()
+              clearGoStatusCache()
             }
             if (controller.signal.aborted) return
           } catch (err) {
@@ -2740,11 +2999,11 @@ export default Plugin.define({
         )
       } else if (entry.usePool) {
         console.log(
-          `[decision] ${entry.modelID}: no candidates configured - routing uses the OpenCode Console pool (${poolShapeFor(entry)}); set "${optionKey}": { "candidates": [...] } to pin the pool`,
+          `[decision] ${entry.modelID}: no candidates configured - routing uses the session routing pool (${poolShapeFor(entry)}); set "${optionKey}": { "candidates": [...] } to pin the pool`,
         )
       } else if (!otherSources) {
         console.log(
-          `[decision] ${entry.modelID}: no candidates and the Console pool is off - this entry cannot route (its fallback chain still applies)`,
+          `[decision] ${entry.modelID}: no candidates and the routing pool is off - this entry cannot route (its fallback chain still applies)`,
         )
       }
       if (!entry.fallback) {
@@ -3265,6 +3524,15 @@ export default Plugin.define({
             ? `on · fallback ${OPTIONS_CACHE_TTL_MS}ms (model settings.cache.ttl > provider default > fallback)`
             : "off (stickiness disabled)",
       })
+      const goUsageState = !GO_USAGE
+        ? "usage unknown"
+        : GO_USAGE.limited
+          ? `exhausted${GO_USAGE.resetsAt ? ` · resets ${GO_USAGE.resetsAt}` : ""}`
+          : `active${GO_USAGE.resetsAt ? ` · resets ${GO_USAGE.resetsAt}` : ""}`
+      rows.push({
+        name: "goPlan",
+        state: `${resolvedGoPlan()} (${goPlanSource()}) · allowance ${goUsageState}`,
+      })
       if (CACHE_HIT_OBSERVED.size > 0) {
         let max = 0
         for (const ms of CACHE_HIT_OBSERVED.values()) if (ms > max) max = ms
@@ -3281,7 +3549,7 @@ export default Plugin.define({
         const sources = [entry.sources.favorites ? "favorites" : ""].filter(Boolean)
         const parts = [
           entry.candidates.length > 0 ? `${entry.candidates.length} candidate(s)` : "",
-          entry.usePool ? `Console pool (${poolShapeFor(entry)})` : "",
+          entry.usePool ? `routing pool (${poolShapeFor(entry)})` : "",
           ...sources,
         ].filter(Boolean)
         rows.push({
@@ -3860,6 +4128,12 @@ export default Plugin.define({
       // source read never errors the turn, it just contributes no candidates.
       const sourceNeedsFavorites = routeEntries.some((entry) => entry.sources.favorites)
       const sourceNeedsLeaderboard = routeEntries.some((entry) => entry.usePool)
+      const sourceNeedsGoState = routeEntries.some(
+        (entry) =>
+          entry.usePool ||
+          entry.sources.favorites ||
+          entry.candidates.some((candidate) => candidate.providerID === "opencode-go"),
+      )
       // Only the default pool ranks by benchmark strength.
       const sourceNeedsBenchmarks = routeEntries.some((entry) => entry.usePool)
       // Flagged-unavailable candidates noticed so far, logged once per
@@ -3948,7 +4222,7 @@ export default Plugin.define({
         // leaderboard. Until it lands, pools rank by cost (fail-open) and
         // later prompts pick the ranking up from the module snapshot.
         if (sourceNeedsLeaderboard) void loadLeaderboard(ctx)
-        if (sourceNeedsLeaderboard) void loadGoLimits(emitDecisionWarning)
+        if (sourceNeedsGoState) void loadGoState(ctx, emitDecisionWarning)
         if (sourceNeedsBenchmarks) void loadBenchmarks(ctx)
         sourceFetched = true
         sourceCache = favorites
@@ -3979,7 +4253,7 @@ export default Plugin.define({
         await refreshListIndex()
         await loadConsoleConsent()
         if (sourceNeedsLeaderboard) await loadLeaderboard(ctx)
-        if (sourceNeedsLeaderboard) await loadGoLimits(emitDecisionWarning)
+        if (sourceNeedsGoState) await loadGoState(ctx, emitDecisionWarning)
         if (sourceNeedsBenchmarks) await loadBenchmarks(ctx)
         const rows: DecisionStatusInfo["pools"] = []
         for (const entry of routeEntries) {
@@ -4054,9 +4328,9 @@ export default Plugin.define({
       }
 
       // The expandable /decision-status ranking: the pool's usable models
-      // (opencode/opencode-go chat models, one entry per id) ordered by each
-      // pool axis; consent-blocked models ride out separately. The axis
-      // ordering itself lives in `rankPoolOrders` (logic.ts), so the lists
+      // (chat models across enabled providers, one entry per model identity)
+      // ordered by each pool axis; consent-blocked models ride out separately.
+      // The axis ordering itself lives in `rankPoolOrders` (logic.ts), so the lists
       // share the cuts' own comparators instead of re-implementing them here.
       // The route marks reuse the pool snapshot's resolved usable sets, so
       // they show the same routes the pools section does.
@@ -4279,7 +4553,7 @@ export default Plugin.define({
             // cost instead of stalling on a remote request.
             void loadConsoleConsent()
             if (sourceNeedsLeaderboard) void loadLeaderboard(ctx)
-            if (sourceNeedsLeaderboard) void loadGoLimits(emitDecisionWarning)
+            if (sourceNeedsGoState) void loadGoState(ctx, emitDecisionWarning)
             if (sourceNeedsBenchmarks) void loadBenchmarks(ctx)
             let combined = uniqueCandidates([
               ...entry.candidates,
@@ -7524,9 +7798,20 @@ export default Plugin.define({
 // reader picks the lowest listed input price instead of assuming an object.
 // Go allowances ride only `opencode-go` entries: the same model id served by
 // the pay-as-you-go `opencode` provider has no plan to price against.
-function goAllowanceFacts(providerID: string, modelID: string): { monthlyLimitUsd?: number; goPlanUsd?: number } {
-  const monthlyLimitUsd = providerID === "opencode-go" ? GO_LIMITS.get(modelNameKey(modelID)) : undefined
-  return monthlyLimitUsd === undefined ? {} : { monthlyLimitUsd, goPlanUsd: GO_PLANS[OPTIONS_GO_PLAN] }
+function goAllowanceFacts(
+  providerID: string,
+  modelID: string,
+): { monthlyLimitUsd?: number; goPlanUsd?: number; goAllowanceActive?: boolean } {
+  if (providerID !== "opencode-go") return {}
+  const plan = resolvedGoPlan()
+  if (GO_LIMITS_PLAN !== plan) return {}
+  const monthlyLimitUsd = GO_LIMITS.get(modelNameKey(modelID))
+  if (monthlyLimitUsd === undefined) return {}
+  return {
+    monthlyLimitUsd,
+    goPlanUsd: GO_PLANS[plan],
+    goAllowanceActive: !(GO_USAGE?.limited === true),
+  }
 }
 
 

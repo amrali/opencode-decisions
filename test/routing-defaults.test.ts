@@ -27,6 +27,8 @@ import {
   inputPriceHint,
   parseGoMonthlyLimits,
   parseGoPlanOption,
+  parseGoPlanStatus,
+  parseGoUsage,
   needsTrainingOptIn,
   isConsoleProviderID,
   parseCacheRatio,
@@ -745,6 +747,19 @@ describe("modelFactsBlock", () => {
     expect(block).toContain("Go plan effective in $0.1/Mtok, out $0.33/Mtok")
   })
 
+  test("an exhausted Go allowance shows the list price with a limit-reached note", () => {
+    const table = new Map([
+      [
+        "acme/haiku",
+        facts("haiku", { inputCost: 0.15, outputCost: 0.5, monthlyLimitUsd: 15, goAllowanceActive: false }),
+      ],
+    ])
+    const block = modelFactsBlock(modelsFor(["acme/haiku"]), (p, m) => table.get(`${p}/${m}`))
+    expect(block).toContain("in $0.15/Mtok, out $0.5/Mtok")
+    expect(block).toContain("Go plan limit reached (list price)")
+    expect(block).not.toContain("Go plan effective")
+  })
+
   test("a pool pick names its slot in the facts row", () => {
     const table = new Map([["acme/haiku", facts("haiku", { inputCost: 0.15, outputCost: 0.5, poolSlot: "cheap" })]])
     const block = modelFactsBlock(modelsFor(["acme/haiku"]), (p, m) => table.get(`${p}/${m}`))
@@ -1206,6 +1221,32 @@ describe("pool size and cost helpers", () => {
     expect(costMultiplierFactor([{ when: { any: [window, { region: { equals: "eu" } }] }, factor: 2 }], new Date("2026-12-09T02:30:00Z"))).toBe(1)
   })
 
+  test("a not-holiday wrapper still lets the time window apply", () => {
+    // The real DeepSeek V4.1 shape: a weekday peak window wrapped in
+    // `not: { holiday: ... }`. The router has no holiday calendar, so the
+    // holiday branch is not in force and the surcharge applies; a positive
+    // holiday-only rule stays off so no model looks artificially cheaper.
+    const rules = [
+      {
+        when: {
+          utc_days: { in: ["mon", "tue", "wed", "thu", "fri"] },
+          any: [
+            { all: [{ utc_hours: { gte: "01:00" } }, { utc_hours: { lt: "04:00" } }] },
+            { all: [{ utc_hours: { gte: "06:00" } }, { utc_hours: { lt: "10:00" } }] },
+          ],
+          not: { holiday: { equals: "CN" } },
+        },
+        factor: 2,
+      },
+    ]
+    expect(costMultiplierFactor(rules, new Date("2026-12-15T02:30:00Z"))).toBe(2) // Tuesday
+    expect(costMultiplierFactor(rules, new Date("2026-12-15T12:00:00Z"))).toBe(1)
+    expect(costMultiplierFactor(rules, new Date("2026-12-12T02:30:00Z"))).toBe(1) // Saturday
+    expect(
+      costMultiplierFactor([{ when: { holiday: { equals: "CN" } }, factor: 0.5 }], new Date("2026-12-15T02:30:00Z")),
+    ).toBe(1)
+  })
+
   test("modifier conditions AND their operators and all boolean children", () => {
     const at = new Date("2026-12-09T22:00:00Z") // Wednesday, 22:00 UTC
     expect(costMultiplierFactor([{ when: { utc_hours: { gte: "09:00", lt: "17:00" } }, factor: 2 }], at)).toBe(1)
@@ -1277,6 +1318,9 @@ describe("pool size and cost helpers", () => {
     const plus = { ...poolModel("glm-5.3-flash", 0.15, 0.5), monthlyLimitUsd: 180, goPlanUsd: 40 }
     expect(goAllowanceFactor(180, 40)).toBeCloseTo(40 / 180)
     expect(poolRunCost(plus)).toBeCloseTo(0.65 * (40 / 180))
+    // An exhausted allowance (any usage meter rate-limited) suspends the factor.
+    expect(goAllowanceFactor(60, 10, false)).toBe(1)
+    expect(poolRunCost({ ...flash, goAllowanceActive: false })).toBeCloseTo(0.65)
   })
 
   test("the price hint shows list input price, or the Go-plan effective price", () => {
@@ -1284,6 +1328,9 @@ describe("pool size and cost helpers", () => {
     expect(inputPriceHint(info)).toBe("$0.15/Mtok input")
     expect(inputPriceHint(info, { monthlyLimitUsd: 60 })).toBe("$0.025/Mtok input on the Go plan")
     expect(inputPriceHint({ cost: { input: 2 } }, { monthlyLimitUsd: 15 })).toBe("$1.33/Mtok input on the Go plan")
+    expect(inputPriceHint(info, { monthlyLimitUsd: 60, goAllowanceActive: false })).toBe(
+      "$0.15/Mtok input (Go limit reached)",
+    )
     expect(inputPriceHint({ cost: { output: 0.5 } })).toBe("")
   })
 
@@ -1317,13 +1364,63 @@ describe("pool size and cost helpers", () => {
     expect(parseGoMonthlyLimits(body, "go-teams").size).toBe(0)
   })
 
-  test("goPlan parses only the three plan ids", () => {
+  test("goPlan parses auto and the three plan ids", () => {
+    expect(parseGoPlanOption("auto")).toBe("auto")
+    expect(parseGoPlanOption(" auto ")).toBe("auto")
     expect(parseGoPlanOption("go")).toBe("go")
     expect(parseGoPlanOption(" go-plus ")).toBe("go-plus")
     expect(parseGoPlanOption("go-teams")).toBe("go-teams")
     expect(parseGoPlanOption("go-plus-2")).toBeUndefined()
     expect(parseGoPlanOption(40)).toBeUndefined()
     expect(parseGoPlanOption(undefined)).toBeUndefined()
+  })
+
+  test("the Console Go status product names the plan", () => {
+    expect(parseGoPlanStatus({ product: "go" })).toBe("go")
+    expect(parseGoPlanStatus({ product: "go-plus" })).toBe("go-plus")
+    expect(parseGoPlanStatus({ product: "go-teams" })).toBe("go-teams")
+    // Unknown products and malformed bodies yield no detection.
+    expect(parseGoPlanStatus({ product: "free" })).toBeUndefined()
+    expect(parseGoPlanStatus({})).toBeUndefined()
+    expect(parseGoPlanStatus(null)).toBeUndefined()
+  })
+
+  test("Go usage meters mark the allowance exhausted", () => {
+    const active = parseGoUsage({
+      usage: {
+        rolling: { status: "ok", percent: 30, resetsAt: "2026-11-21T15:00:00.000Z" },
+        weekly: { status: "ok", percent: 62, resetsAt: "2026-11-23T00:00:00.000Z" },
+        monthly: { status: "ok", percent: 50, resetsAt: "2026-12-01T00:00:00.000Z" },
+      },
+    })
+    expect(active).toEqual({ limited: false, resetsAt: "2026-11-21T15:00:00.000Z" })
+    // Any rate-limited meter suspends the allowance; the soonest limited
+    // meter's reset is the one to wait for.
+    const weeklyLimited = parseGoUsage({
+      usage: {
+        rolling: { status: "ok", percent: 30, resetsAt: "2026-11-21T15:00:00.000Z" },
+        weekly: { status: "rate-limited", percent: 100, resetsAt: "2026-11-23T00:00:00.000Z" },
+        monthly: { status: "ok", percent: 50, resetsAt: "2026-12-01T00:00:00.000Z" },
+      },
+    })
+    expect(weeklyLimited).toEqual({ limited: true, resetsAt: "2026-11-23T00:00:00.000Z" })
+    // The Console status meter shape (micro-cent amounts, no percent/status).
+    expect(
+      parseGoUsage({
+        product: "go-plus",
+        access: {
+          meters: {
+            fiveHour: { limitMicroCents: "12000000", usedMicroCents: "6000000", resetsAt: "2026-11-21T15:00:00.000Z" },
+            week: { limitMicroCents: "30000000", usedMicroCents: "30000000", resetsAt: "2026-11-23T00:00:00.000Z" },
+            month: { limitMicroCents: "60000000", usedMicroCents: "1000000", resetsAt: "2026-12-01T00:00:00.000Z" },
+          },
+        },
+      }),
+    ).toEqual({ limited: true, resetsAt: "2026-11-23T00:00:00.000Z" })
+    // Unreadable bodies yield undefined instead of guessing a limit state.
+    expect(parseGoUsage({})).toBeUndefined()
+    expect(parseGoUsage({ usage: { monthly: { foo: 1 } } })).toBeUndefined()
+    expect(parseGoUsage(null)).toBeUndefined()
   })
 
   test("poolProvider parses any provider id", () => {

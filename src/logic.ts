@@ -587,7 +587,7 @@ export function withoutSharedPool(candidates: Candidate[], pool: readonly Candid
 // here is pure; the file read lives in index.ts and feeds its rows through.
 // ---------------------------------------------------------------------------
 
-/** How the Console pool feeds an entry: `"auto"` keeps the implicit rule (only
+/** How the routing pool feeds an entry: `"auto"` keeps the implicit rule (only
  * when the entry has no candidates and no other source), `"on"` merges the
  * entry kind's built-in cut, `"off"` disables it, and `"own"` uses the shape
  * inlined under the entry's `pool`. */
@@ -596,7 +596,7 @@ export type PoolSourceMode = "auto" | "on" | "off" | "own"
 export interface RouteSourcesConfig {
   /** Models starred in OpenCode's model picker (TUI favorites). */
   favorites: boolean
-  /** The Console pool as a source for this entry. */
+  /** The routing pool as a source for this entry. */
   pool: PoolSourceMode
   /** The entry's inlined cut, when `pool` is `"own"` (the kind's otherwise). */
   poolConfig: PoolSplitConfig | null
@@ -644,7 +644,7 @@ export interface RouteEntryConfig {
   candidates?: unknown
   /** Merge the models starred in OpenCode's picker. */
   favorites?: unknown
-  /** The Console pool source: `true`, `false`, or an inline cut object. */
+  /** The routing pool source: `true`, `false`, or an inline cut object. */
   pool?: unknown
   /** Removed: candidate sources are the entry-level `pool`/`favorites`.
    * Read only to warn. */
@@ -663,7 +663,7 @@ export interface ParsedRouteEntry extends PseudoEntry {
   /** Set only by the `"routes": { "<id>": false }` shorthand (or `routes: false`). */
   enable: boolean
   candidates: Candidate[]
-  /** The Console pool feeds this entry: implicitly when it has no candidates
+  /** The routing pool feeds this entry: implicitly when it has no candidates
    * and no enabled source, or explicitly via `pool`. */
   usePool: boolean
   /** The cut this entry draws from when `usePool`: its inlined `pool` shape,
@@ -895,7 +895,7 @@ export function anyProfileEffortAlways(profiles: Iterable<AgentRouteProfile>): b
 // ---------------------------------------------------------------------------
 // Agent profiles (`agents`): the session's active OpenCode agent refines a
 // routing turn. The agent is the stance the user already chose, so it can
-// replace the entry kind's instruction text, raise the Console pool's context
+// replace the entry kind's instruction text, raise the routing pool's context
 // floor, and band the offered effort levels. An entry still owns the pool and
 // candidates; a profile never adds or removes models.
 // ---------------------------------------------------------------------------
@@ -914,7 +914,7 @@ export interface AgentRouteProfile {
   /** Full instruction text for the routing question, replacing the entry
    * kind's stance. Absent keeps the kind's text. */
   criteria?: string
-  /** Additional context floor for the Console pool cut. Only ever raises the
+  /** Additional context floor for the routing pool cut. Only ever raises the
    * entry's own floor; explicit candidates are untouched. */
   minContext?: number
   /** Effort band applied to the options offered for this turn. */
@@ -1103,7 +1103,8 @@ export function parseAgentProfiles(raw: unknown): ParsedAgentProfiles {
 }
 
 // ---------------------------------------------------------------------------
-// Default routing pool: the Console catalog, ranked by public usage
+// Default routing pool: the session chat catalog across enabled providers,
+// ranked by public usage
 // ---------------------------------------------------------------------------
 
 /** One benchmark observation from a model's opencode.ai/data page. Scores for
@@ -1145,6 +1146,9 @@ export interface ModelFacts {
   monthlyLimitUsd?: number
   /** Monthly price of the Go plan whose allowance `monthlyLimitUsd` states. */
   goPlanUsd?: number
+  /** False when a Go usage meter is rate-limited: the allowance discount is
+   * suspended and the list price applies. */
+  goAllowanceActive?: boolean
   /** 1-based position in the public top-models list. */
   usageRank?: number
   /** Release date, epoch ms. */
@@ -1188,6 +1192,9 @@ export interface PoolModel {
   /** Monthly price of the Go plan whose allowance `monthlyLimitUsd` states;
    * set whenever that is, so the factor uses the subscribed plan's price. */
   goPlanUsd?: number
+  /** False when a Go usage meter is rate-limited: the allowance discount is
+   * suspended and the list price applies. */
+  goAllowanceActive?: boolean
   /** models.dev v2 pricing modifier in force at routing time (1 when none). */
   pricingFactor?: number
   /** 1-based position in the public top-models list, when ranked. */
@@ -1224,7 +1231,7 @@ export const DEFAULT_POOL = {
   reviewMinContext: 0,
 } as const
 
-/** Slot counts for one split of the Console default pool. */
+/** Slot counts for one split of the default pool. */
 export interface PoolSplitCounts {
   /** Lowest real-cost picks; 0 disables the cost axis. */
   cheap: number
@@ -1342,7 +1349,7 @@ export function modelCost(info: unknown, kind: "input" | "output"): number | und
 }
 
 const MODELS_DEV_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const
-const MODELS_DEV_KEYS = new Set(["utc_days", "utc_hours", "date", "all", "any", "not"])
+const MODELS_DEV_KEYS = new Set(["utc_days", "utc_hours", "date", "all", "any", "not", "holiday"])
 
 /** Maps a models.dev v2 provider shard to `provider/model` -> its cost
  * multipliers. Shards without multipliers produce no entries. */
@@ -1358,9 +1365,12 @@ export function parseModelsDevMultipliers(json: unknown, providerID: string): Ma
 }
 
 /** The multiplier in force right now. Literal UTC weekdays, clock windows and
- * dates are decidable for a router and applied; service tiers, batch calls,
- * regions and named holidays depend on requests the plugin never makes, so
- * rules mentioning them are skipped. Rules compose by multiplication. */
+ * dates are decidable for a router and applied; service tiers, batch calls and
+ * regions depend on requests the plugin never makes, so rules mentioning them
+ * are skipped. Holiday conditions are treated as not in force (no calendar):
+ * `not holiday` passes while a positive holiday-only rule stays off, so a
+ * model never looks cheaper than models.dev allows. Rules compose by
+ * multiplication. */
 export function costMultiplierFactor(multipliers: unknown, at: Date = new Date()): number {
   if (!Array.isArray(multipliers)) return 1
   const day = MODELS_DEV_DAYS[at.getUTCDay()] ?? ""
@@ -1415,6 +1425,9 @@ export function costMultiplierFactor(multipliers: unknown, at: Date = new Date()
   }
   const matches = (when: any): boolean => {
     if (!when || typeof when !== "object" || Array.isArray(when)) return false
+    // No holiday calendar: a holiday condition is never in force, which lets
+    // `not holiday` pass without guessing at a region's holidays.
+    if (when.holiday !== undefined) return false
     // Leaf conditions at a node AND with each other and with every boolean
     // child: a weekday rule wrapping hour windows in `any` still binds the day.
     if (when.utc_days !== undefined && !compare(day, when.utc_days, "days")) return false
@@ -1527,6 +1540,10 @@ export function modelPrice(model: { inputCost?: number; outputCost?: number }): 
  * `limit / GO_PLANS[plan]` times the listed price for that model. */
 export type GoPlan = "go" | "go-plus" | "go-teams"
 
+/** The `goPlan` option value: an explicit plan, or `"auto"` to detect it from
+ * the active Console account (falling back to the base plan). */
+export type GoPlanOption = GoPlan | "auto"
+
 export const GO_PLANS: Record<GoPlan, number> = { go: 10, "go-plus": 40, "go-teams": 20 }
 
 /** The base Go plan's price, the default plan price for the allowance factor. */
@@ -1538,13 +1555,105 @@ export const GO_PLAN_USD = GO_PLANS.go
  * without any test noticing, which is why the source is a pinned constant. */
 export const GO_LIMITS_URL = "https://opencode.ai/inference/go/v1/models"
 
-/** Parses the `goPlan` plugin option. Anything but the three plan keys returns
- * undefined - the plugin keeps the base plan and logs a hint, never guesses. */
-export function parseGoPlanOption(raw: unknown): GoPlan | undefined {
+/** The documented Go usage endpoint (rolled 5-hour, weekly and monthly
+ * meters), authenticated with the Go key. It reports usage only, never the
+ * plan id. */
+export const GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
+
+/** The Console Go status endpoint (undocumented, read by the Console's Go
+ * page). Its `product` field names the plan; best-effort, used only to detect
+ * the plan when `goPlan` is `"auto"`. */
+export const CONSOLE_GO_STATUS_URL = "https://opencode.ai/console/api/go/status"
+
+/** Parses the `goPlan` plugin option: `"auto"` or one of the three plan keys.
+ * Anything else returns undefined - the plugin keeps its current choice and
+ * logs a hint, never guesses. */
+export function parseGoPlanOption(raw: unknown): GoPlanOption | undefined {
   if (typeof raw !== "string") return undefined
   const value = raw.trim()
-  if (value === "go" || value === "go-plus" || value === "go-teams") return value
+  if (value === "auto" || value === "go" || value === "go-plus" || value === "go-teams") return value
   return undefined
+}
+
+/** Reads the Console Go status `product` field as a plan id. Unknown products
+ * or malformed bodies yield undefined (no detection, keep the fallback). */
+export function parseGoPlanStatus(body: unknown): GoPlan | undefined {
+  const product = (body as { product?: unknown } | null | undefined)?.product
+  if (typeof product !== "string") return undefined
+  const value = product.trim()
+  return value === "go" || value === "go-plus" || value === "go-teams" ? value : undefined
+}
+
+/** A parsed Go usage snapshot: whether any meter is exhausted and the soonest
+ * relevant reset (the limited meter's reset when limited, else the next meter
+ * reset). */
+export interface GoUsage {
+  limited: boolean
+  resetsAt?: string
+}
+
+/** Parses the usage meters from either the documented usage endpoint
+ * (`usage.rolling/weekly/monthly` with `status` and `percent`) or the Console
+ * Go status (`access.meters.fiveHour/week/month` with micro-cent amounts).
+ * Any meter marked `rate-limited`, at 100%, or used >= limit marks the
+ * allowance exhausted. Returns undefined when no meter is readable, so the
+ * caller keeps its previous state rather than guessing. */
+export function parseGoUsage(body: unknown): GoUsage | undefined {
+  const root = body as { usage?: unknown; access?: { meters?: unknown } } | null | undefined
+  const meters: unknown[] = []
+  const addMeters = (group: unknown, keys: readonly string[]): void => {
+    if (!group || typeof group !== "object" || Array.isArray(group)) return
+    for (const key of keys) {
+      const meter = (group as Record<string, unknown>)[key]
+      if (meter !== undefined) meters.push(meter)
+    }
+  }
+  addMeters(root?.usage, ["rolling", "weekly", "monthly"])
+  addMeters(root?.access?.meters, ["fiveHour", "week", "month"])
+
+  const amount = (value: unknown): number | undefined => {
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value)
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed
+    }
+    return undefined
+  }
+  const resetOf = (meter: Record<string, unknown>): number | undefined => {
+    const raw = meter.resetsAt ?? meter.resets_at
+    if (typeof raw !== "string" || raw.trim() === "") return undefined
+    const at = Date.parse(raw)
+    return Number.isFinite(at) ? at : undefined
+  }
+
+  let parsedAny = false
+  let limited = false
+  const limitedResets: number[] = []
+  const allResets: number[] = []
+  for (const raw of meters) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue
+    const meter = raw as Record<string, unknown>
+    const status = typeof meter.status === "string" ? meter.status.trim().toLowerCase() : ""
+    const percent = amount(meter.percent)
+    const limit = amount(meter.limitMicroCents)
+    const used = amount(meter.usedMicroCents)
+    if (status === "" && percent === undefined && !(limit !== undefined && used !== undefined)) continue
+    parsedAny = true
+    const reset = resetOf(meter)
+    if (reset !== undefined) allResets.push(reset)
+    const exhausted =
+      status === "rate-limited" ||
+      (percent !== undefined && percent >= 100) ||
+      (limit !== undefined && used !== undefined && limit > 0 && used >= limit)
+    if (exhausted) {
+      limited = true
+      if (reset !== undefined) limitedResets.push(reset)
+    }
+  }
+  if (!parsedAny) return undefined
+  const resets = limited && limitedResets.length > 0 ? limitedResets : allResets
+  const soonest = resets.length > 0 ? Math.min(...resets) : undefined
+  return { limited, ...(soonest !== undefined ? { resetsAt: new Date(soonest).toISOString() } : {}) }
 }
 
 /** A model name reduced to a comparable key: parenthetical qualifiers dropped
@@ -1585,26 +1694,36 @@ export function parseGoMonthlyLimits(body: unknown, plan: GoPlan = "go"): Map<st
 /** A model's monthly limit as a price multiplier: the plan price over the
  * allowance. 1 means the allowance buys exactly the plan price in list-price
  * tokens; below 1 the model is effectively cheaper than its list price.
- * `planUsd` defaults to the base Go plan's price. */
+ * `planUsd` defaults to the base Go plan's price. When `active` is false (a
+ * Go usage meter is rate-limited) the allowance discount does not apply and
+ * the factor is 1. */
 export function goAllowanceFactor(
   monthlyLimitUsd: number | undefined,
   planUsd: number = GO_PLAN_USD,
+  active = true,
 ): number {
+  if (!active) return 1
   if (monthlyLimitUsd === undefined || !Number.isFinite(monthlyLimitUsd) || monthlyLimitUsd <= 0) return 1
   return planUsd / monthlyLimitUsd
 }
 
 /** The per-option price hint: the catalog's list input price, or the effective
- * price on the Go plan when the model has a known allowance. */
+ * price on the Go plan when the model has a known allowance. An exhausted Go
+ * allowance shows the list price with a limit-reached note. */
 export function inputPriceHint(
   info: unknown,
-  go: { monthlyLimitUsd?: number; goPlanUsd?: number } = {},
+  go: { monthlyLimitUsd?: number; goPlanUsd?: number; goAllowanceActive?: boolean } = {},
 ): string {
   const input = modelCost(info, "input")
   if (typeof input !== "number" || input <= 0) return ""
-  const effective = go.monthlyLimitUsd === undefined ? undefined : input * goAllowanceFactor(go.monthlyLimitUsd, go.goPlanUsd)
+  const inactive = go.monthlyLimitUsd !== undefined && go.goAllowanceActive === false
+  const effective =
+    go.monthlyLimitUsd === undefined || inactive
+      ? undefined
+      : input * goAllowanceFactor(go.monthlyLimitUsd, go.goPlanUsd, true)
   const shown = effective ?? input
   const price = `$${shown >= 1 ? shown.toFixed(2) : shown.toPrecision(2)}/Mtok input`
+  if (inactive) return `${price} (Go limit reached)`
   return effective === undefined ? price : `${price} on the Go plan`
 }
 
@@ -1984,7 +2103,11 @@ export function poolRunCost(model: PoolModel): number | undefined {
   const output = modelOutputPrice(model)
   const raw = input === undefined ? output : output === undefined ? input : input + output
   if (raw === undefined) return undefined
-  return raw * goAllowanceFactor(model.monthlyLimitUsd, model.goPlanUsd) * (model.pricingFactor ?? 1)
+  return (
+    raw *
+    goAllowanceFactor(model.monthlyLimitUsd, model.goPlanUsd, model.goAllowanceActive !== false) *
+    (model.pricingFactor ?? 1)
+  )
 }
 
 /** True when a model belongs to the small-model class the default `auto` pool
@@ -2418,14 +2541,18 @@ const modelFactsRow = (facts: ModelFacts, strength: { score: number; groups: num
   if (facts.outputCost !== undefined) price.push(`out ${fmtFactPrice(facts.outputCost)}/Mtok`)
   if (price.length > 0) parts.push(price.join(", "))
   if (facts.monthlyLimitUsd !== undefined) {
-    const multiple = goAllowanceFactor(facts.monthlyLimitUsd, facts.goPlanUsd)
-    parts.push(
-      `Go plan ${fmtFactPrice(facts.monthlyLimitUsd)}/mo allowance (x${Number(multiple.toPrecision(2))} list price)`,
-    )
-    const effective: string[] = []
-    if (facts.inputCost !== undefined) effective.push(`in ${fmtFactPrice(facts.inputCost * multiple)}/Mtok`)
-    if (facts.outputCost !== undefined) effective.push(`out ${fmtFactPrice(facts.outputCost * multiple)}/Mtok`)
-    if (effective.length > 0) parts.push(`Go plan effective ${effective.join(", ")}`)
+    if (facts.goAllowanceActive === false) {
+      parts.push("Go plan limit reached (list price)")
+    } else {
+      const multiple = goAllowanceFactor(facts.monthlyLimitUsd, facts.goPlanUsd, true)
+      parts.push(
+        `Go plan ${fmtFactPrice(facts.monthlyLimitUsd)}/mo allowance (x${Number(multiple.toPrecision(2))} list price)`,
+      )
+      const effective: string[] = []
+      if (facts.inputCost !== undefined) effective.push(`in ${fmtFactPrice(facts.inputCost * multiple)}/Mtok`)
+      if (facts.outputCost !== undefined) effective.push(`out ${fmtFactPrice(facts.outputCost * multiple)}/Mtok`)
+      if (effective.length > 0) parts.push(`Go plan effective ${effective.join(", ")}`)
+    }
   }
   if (facts.cacheRatio !== undefined) parts.push(`cache-hit ${Math.round(facts.cacheRatio * 100)}%`)
   if (facts.usageRank !== undefined) parts.push(`usage #${facts.usageRank}`)
@@ -2662,7 +2789,7 @@ function poolWindows(
   return { window, review }
 }
 
-/** One independent cut over the ranked Console window: what an entry's inlined
+/** One independent cut over the ranked pool window: what an entry's inlined
  * `pool` shape draws. Unlike the built-in pair it subtracts nothing,
  * because the user chose that shape explicitly. */
 export function poolCut(
@@ -3508,7 +3635,7 @@ export interface RouteInput {
   review?: boolean
   /** The active agent's stance. When set, `criteria` replaces the entry kind's
    * instruction text and `effort` bands the offered levels; `minContext` is
-   * applied by the adapter when it builds the Console pool. */
+   * applied by the adapter when it builds the routing pool. */
   profile?: AgentRouteProfile | null
   /** Optional per-model price hint for the option criteria. */
   tier?: (providerID: string, modelID: string) => string

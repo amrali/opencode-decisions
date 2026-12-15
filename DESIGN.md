@@ -104,7 +104,7 @@ pin storage). Rationale worth remembering when extending it:
 - **Agent profiles** (`agents`): the session's active agent (`build`, `plan`,
   `explore`, or a custom subagent id) is the stance signal the user already
   chose, so routing reads `Session.Info.agent` on every prompt. A profile can
-  replace the entry kind's instruction text, raise the Console pool's context
+  replace the entry kind's instruction text, raise the routing pool's context
   floor, and band the offered effort levels. The entry still owns the pool and
   candidates - a profile never adds or removes models. The floor only raises (a
   stance can demand more context, never less than the entry allows) and is
@@ -141,7 +141,7 @@ pin storage). Rationale worth remembering when extending it:
 - **Candidate sources** (`routes.<id>.favorites`, `routes.<id>.pool`): an
   entry may extend past the static `candidates` list with what the session
   itself knows - TUI favorites (`~/.local/state/opencode/model.json` under
-  `XDG_STATE_HOME`) and the Console pool. The local-usage ranking
+  `XDG_STATE_HOME`) and the routing pool. The local-usage ranking
   (`sources.opencode`, `session_message` rows over 30 days) was removed
   outright, and the `sources` wrapper followed when pool/favorites moved onto
   the entry: a leftover `sources` object warns and contributes nothing, and
@@ -197,12 +197,20 @@ pin storage). Rationale worth remembering when extending it:
    plan's allowance factor (`planUsd / monthlyLimitUsd`, from the Go models
    endpoint, `opencode-go` only) and models.dev v2 time-based
    `cost.multipliers` (one small shard per host provider, cached a day,
-   evaluated at ranking time). Literal UTC weekdays, clock windows and dates
-   are decidable for a router; service-tier, batch, region and named-holiday
-   rules are skipped. A missing or failed source leaves the price unmodified
-   rather than guessing; shard refreshes run in the background, so the first
-   ranking after a TTL expiry uses unmodified prices until the shard answers.
-   OpenCode's `model.list()` exposes no multipliers, hence the separate source. Strength reads the
+   evaluated at ranking time). `goPlan` defaults to `"auto"`: the plan id is
+   detected from the Console Go status `product` field (using the host's
+   experimental Console API for the active org id on OAuth sessions), falling
+   back to the base plan; a rate-limited 5-hour, weekly or monthly usage meter
+   from the Go usage endpoint suspends the allowance factor until its reset,
+   pricing Go models at list price. Literal UTC weekdays, clock windows and
+   dates are decidable for a router; service-tier, batch and region rules are
+   skipped. Holiday conditions are treated as not in force (no calendar), so
+   a `not holiday` wrapper still applies its time window while a positive
+   holiday-only rule stays off. A missing or failed source leaves the price
+   unmodified rather than guessing; shard refreshes run in the background, so
+   the first ranking after a TTL expiry uses unmodified prices until the shard
+   answers. OpenCode's `model.list()` exposes no multipliers, hence the
+   separate source. Strength reads the
   catalog behind opencode.ai/data in one fetch a day, snapshotted in plugin
   storage. Every result in the 0-100 range counts as a pass rate, which
   excludes Elo and rating scales. Rather than averaging every benchmark a lab
@@ -250,7 +258,7 @@ pin storage). Rationale worth remembering when extending it:
   default-pool entry, or the first `/decision-status` open) so plugin startup
   keeps its old latency profile. Routing entries default on for the same
   reason: an entry only routes while the user selects it.
-  **Pool cut** (2026-11-03): the Console cut is inlined on the entry itself
+  **Pool cut** (2026-11-03): the pool cut is inlined on the entry itself
   under `pool` (`parsePoolSplit` in `src/logic.ts`), so there is no
   shared pool registry: `true` takes the kind's built-in cut, `false`
   disables it, and an object sets `cheap`/`popular`/`strong`/`value`/`topK`/
@@ -261,9 +269,9 @@ pin storage). Rationale worth remembering when extending it:
   that inlines its own cut gets an independent slice over the same ranked
   window (`poolCut`), since the user chose it. Route-time review
   disjointness still subtracts the `default` entry's pool when enabled, so the
-  invariant holds regardless of which cut a review entry inlines. It ranks only
-  the OpenCode Console catalog (`opencode`/`opencode-go`), never another
-  provider's models. `pool` is a boolean-or-object key: named pools
+  invariant holds regardless of which cut a review entry inlines. It ranks the
+  session's chat-model catalog across every enabled provider; `poolProvider`
+  can narrow it to one. `pool` is a boolean-or-object key: named pools
   and the top-level `pools` option were removed while the feature was a day
   old, and a leftover string warns and fails closed (it never silently routes
   onto a cut the user did not configure). `pool: false` leaves an

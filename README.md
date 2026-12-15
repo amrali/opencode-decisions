@@ -131,7 +131,7 @@ Screening, scrubbing, the judgment tools (including `decision_find`), approvals,
 | `fallbacks` | none | [Provider](docs/provider.md#judgment-model-fallbacks) |
 | `fallbackCooldownMs` | `3600000` (1 h) | [Provider](docs/provider.md#judgment-model-fallbacks) |
 | `fallbackNotify` | `true` | [Provider](docs/provider.md#judgment-model-fallbacks) |
-| `routes` | `{ "default": {}, "review": {} }`; extra keys become picker entries; each entry's Console cut inlines under `pool` | [Model routing](docs/routing.md) |
+| `routes` | `{ "default": {}, "review": {} }`; extra keys become picker entries; each entry's pool cut inlines under `pool` | [Model routing](docs/routing.md) |
 | `poolDisjoint` | `false` (`true` keeps review pools disjoint from Auto) | [Model routing](docs/routing.md) |
 | `benchmarkViews` | `6` (common benchmark views compared by the strong and value axes) | [Model routing](docs/routing.md) |
 | `agents` | `{ "build": {}, "plan": {}, "explore": {} }`; extra keys become agent profiles | [Model routing](docs/routing.md#agent-profiles) |

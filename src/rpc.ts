@@ -40,8 +40,8 @@ export interface DecisionStatusPool {
   review: boolean
   /** Picker title (name plus aliases). Optional for older hosts. */
   name?: string
-  /** Console cut ("1 popular + 1 value of the top 18", plus any opt-in slots),
-   * present only for entries drawing the Console pool. */
+  /** Pool cut ("1 popular + 1 value of the top 18", plus any opt-in slots),
+   * present only for entries drawing the routing pool. */
   shape?: string
   enabled: boolean
   explicit: string[]
