@@ -173,6 +173,7 @@ import {
   parseDecisionIndex,
   decisionProvidersFromRegistry,
   parsePoolProviderOption,
+  parsePoolDisjoint,
   parseBenchmarkViews,
   DEFAULT_BENCHMARK_VIEWS,
   parseCatalogIdentity,
@@ -747,6 +748,9 @@ let OPTIONS_GO_PLAN: GoPlan = "go"
 /** The `poolProvider` option: restricts the pool to one host provider's
  * catalog; undefined keeps every enabled provider. */
 let OPTIONS_POOL_PROVIDER: string | undefined = undefined
+/** Whether review pools subtract the default pool. Off by default: both
+ * entries may route to the same model, including the best one. */
+let OPTIONS_POOL_DISJOINT = false
 /** How many common benchmark views the strong and value axes compare. */
 let OPTIONS_BENCHMARK_VIEWS: number = DEFAULT_BENCHMARK_VIEWS
 /** Fallback prompt-cache lifetime when the session model declares none. 0
@@ -2298,8 +2302,9 @@ const DONE_QUESTION: Question = {
 
 // Routing pseudo-model entries (parsed in logic.ts `parseRouteEntries`): they are
 // not runnable models - selecting one arms routing, and the turn rests on the
-// real pick afterwards. Entries are distinct; their pools are kept disjoint so
-// a review turn never lands on a model the default entry can pick.
+// real pick afterwards. Entries are distinct; with `poolDisjoint: true` their
+// pools subtract each other so a review turn never lands on a model the
+// default entry can pick, but by default the pools may overlap.
 
 // ---------------------------------------------------------------------------
 // Approvals: decision vets permission prompts with three scored questions
@@ -2383,6 +2388,10 @@ export default Plugin.define({
       OPTIONS_POOL_PROVIDER = poolProviderOption
       console.log(`[decision] poolProvider: ${poolProviderOption} (from plugin options)`)
     }
+    const disjointOption = parsePoolDisjoint(o.poolDisjoint)
+    OPTIONS_POOL_DISJOINT = disjointOption.disjoint
+    if (disjointOption.warning) console.log(`[decision] ${disjointOption.warning}`)
+    else if (OPTIONS_POOL_DISJOINT) console.log("[decision] poolDisjoint: review pools exclude the default pool")
     const viewsOption = parseBenchmarkViews(o.benchmarkViews)
     OPTIONS_BENCHMARK_VIEWS = viewsOption.views
     if (viewsOption.warning) console.log(`[decision] ${viewsOption.warning}`)
@@ -2650,8 +2659,9 @@ export default Plugin.define({
           : ""
       return `${poolShapeText(cfg)} of the top ${cfg.topK}${ctx}`
     }
-    // The entry every review-kind pool stays disjoint from. A disabled
-    // `default` still owns its shape, so review subtracts it either way.
+    // The entry review-kind pools subtract when `poolDisjoint` is on. A
+    // disabled `default` still owns its shape, so disjoint pools subtract it
+    // either way; by default the pools may overlap.
     const defaultRouteEntry =
       routeEntries.find((entry) => entry.key === "default") ??
       allRouteEntries.find((entry) => entry.key === "default") ??
@@ -3718,6 +3728,7 @@ export default Plugin.define({
           review: entry.kind === "review" ? withFloor(kindPoolConfig("review")) : kindPoolConfig("review"),
           consent: CONSOLE_CONSENT,
           benchmarks: BENCHMARK_SCORES,
+          disjoint: OPTIONS_POOL_DISJOINT,
           benchmarkViews: OPTIONS_BENCHMARK_VIEWS,
         })
         return poolCandidates(split[entry.kind])
@@ -3783,7 +3794,7 @@ export default Plugin.define({
           ]
           let combined = uniqueCandidates(declared)
           let excluded: Candidate[] = []
-          if (entry.review) {
+          if (entry.review && OPTIONS_POOL_DISJOINT) {
             const base = defaultRouteEntry
             if (base) {
               const baseSources = await resolveRouteSources(base)
@@ -4018,11 +4029,11 @@ export default Plugin.define({
               }
               if (extra.length > 0) combined = [...combined, ...extra]
             }
-            // Hard invariant: auto-review never routes to a model the base
-            // auto entry can route to, whatever the config says. Subtract the
+            // Opt-in invariant: with `poolDisjoint: true`, auto-review never
+            // routes to a model the base auto entry can route to. Subtract the
             // base pool (explicit candidates + default pool + sources +
             // fallback) from the review pool, and ignore a shared fallback too.
-            if (entry.review) {
+            if (entry.review && OPTIONS_POOL_DISJOINT) {
               const base = defaultRouteEntry
               if (base) {
                 const baseSources = await resolveRouteSources(base)

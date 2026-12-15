@@ -39,6 +39,7 @@ function makeHost(opts: {
   rejectSwitchTo?: string
   auto?: any
   model?: any
+  poolDisjoint?: boolean
 }) {
   const startedAt = Date.now()
   const calls: Array<{ providerID: string; id: string; variant?: string }> = []
@@ -62,6 +63,7 @@ function makeHost(opts: {
     options: {
       screen: { enabled: false },
       auto: opts.auto ?? { candidates: opts.candidates ?? ["munito/cheap"] },
+      poolDisjoint: opts.poolDisjoint,
     },
     location: { directory: "/tmp/decision-route-boot" },
     app: { version: "0.0.0-test" },
@@ -259,12 +261,38 @@ describe("auto-entry routing right after boot", () => {
           { providerID: "review", id: "deep", variants: [] },
         ],
         model: AUTO_REVIEW,
+        poolDisjoint: true,
       }),
     )
 
     await host.firePrompt("review the change")
 
     expect(host.calls).toEqual([{ providerID: "review", id: "deep" }])
+  })
+
+  test("without poolDisjoint a shared candidate still routes the review turn", async () => {
+    const host = await setup(
+      makeHost({
+        catalogAfterMs: 0,
+        candidates: ["munito/cheap"],
+        auto: {
+          default: { candidates: ["munito/cheap"] },
+          review: {
+            enable: true,
+            // The only review candidate is shared with Auto; the default
+            // `poolDisjoint: false` lets the review pool use it.
+            candidates: ["munito/cheap"],
+            fallback: "munito/cheap",
+          },
+        },
+        catalog: [{ providerID: "munito", id: "cheap", variants: [] }],
+        model: AUTO_REVIEW,
+      }),
+    )
+
+    await host.firePrompt("review the change")
+
+    expect(host.calls).toEqual([{ providerID: "munito", id: "cheap" }])
   })
 
   test("the generated review pool excludes models marked deprecated by the catalog", async () => {

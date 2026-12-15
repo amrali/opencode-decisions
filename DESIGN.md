@@ -86,7 +86,7 @@ pin storage). Rationale worth remembering when extending it:
   judgments. Two separate calls would race each other's switches and double
   the latency; one call also lets the criteria state the
   cheaper-model-preference coherently.
-- **Record of entries, disjoint default pools**: `routes` is a record parsed
+- **Record of entries, opt-in disjoint default pools**: `routes` is a record parsed
   by `parseRouteEntries` (`src/logic.ts`). `default` and `review` are built
   in and on by default; they keep the legacy picker ids
   `opencode-decisions/auto` and `opencode-decisions/auto-review` because
@@ -94,8 +94,9 @@ pin storage). Rationale worth remembering when extending it:
   its own pickup entry after the built-ins. Entry checks are by exact
   `(providerID, id)`, and
   review-kind routing subtracts the `default` entry's pool (explicit
-  candidates, sources, and fallback) before offering options - so
-  configuration overlap can never make the two compete for a model. Review
+  candidates, sources, and fallback) before offering options only when the
+  top-level `poolDisjoint` option is `true`. It defaults to `false`, so both
+  entries may route to the same model. Review
   turns use their own criteria (correctness and thoroughness over cost), and
   a route pin records which entry armed the pick so the two entries stay
   distinct after a turn. The deprecated `auto` key and the legacy flat object are parsed
@@ -242,8 +243,8 @@ pin storage). Rationale worth remembering when extending it:
   remainder when it would empty the split, so a small-window catalog still
   routes; a catalog left with only gated models yields empty pools (fail
   closed). Review is otherwise unfiltered and keeps the best models, while
-  the default kind can still escalate; disjointness holds by construction
-  even when the window is tiny. No model ids are baked: a stale id would
+  the default kind can still escalate; with `poolDisjoint: true` the two cuts
+  stay disjoint even when the window is tiny. No model ids are baked: a stale id would
   silently degrade into "routing off", and a user without a Console chat
   provider gets no default pool instead of being routed onto another
   provider. The leaderboard is fetched lazily (first prompt on a
@@ -256,12 +257,12 @@ pin storage). Rationale worth remembering when extending it:
   disables it, and an object sets `cheap`/`popular`/`strong`/`value`/`topK`/
   `minContext`. The built-in cuts are `DEFAULT_POOL_SPLITS` (default
   1 cheap + 1 popular with a 500k floor, review 2 strong with none; `value`
-  is off on both). Review-first evaluation
-  of the two built-in entries is what keeps their cuts disjoint; an entry
+  is off on both). With `poolDisjoint: true`, review-first evaluation
+  of the two built-in entries keeps their cuts disjoint; an entry
   that inlines its own cut gets an independent slice over the same ranked
   window (`poolCut`), since the user chose it. Route-time review
-  disjointness still subtracts the `default` entry's pool, so the invariant
-  holds regardless of which cut a review entry inlines. It ranks only
+  disjointness still subtracts the `default` entry's pool when enabled, so the
+  invariant holds regardless of which cut a review entry inlines. It ranks only
   the OpenCode Console catalog (`opencode`/`opencode-go`), never another
   provider's models. `pool` is a boolean-or-object key: named pools
   and the top-level `pools` option were removed while the feature was a day

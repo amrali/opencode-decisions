@@ -116,14 +116,16 @@ them here.
   `opencode-decisions/auto` and `opencode-decisions/auto-review` (parked
   sessions and route pins reference those ids); any other key registers
   `opencode-decisions/<key>`. Each entry engages only while the session sits
-  on its exact entry, and a review-kind pool is always disjoint from the
-  `default` entry's pool (the kind also selects the review routing
-  criteria, independent of an inlined cut). The Console cut inlines on the
-  entry itself under
+  on its exact entry, and a review-kind pool is disjoint from the
+  `default` entry's pool only with the top-level `poolDisjoint: true` option
+  (default `false`, so both entries may route to the same model). The kind
+  also selects the review routing criteria, independent of an inlined cut.
+  The Console cut inlines on the entry itself under
   `pool` (`true` takes the kind's built-in cut, `false` disables it, an
   object sets `cheap`/`popular`/`strong`/`value`/`topK`/`minContext`), with
-  `favorites` beside it, so there is no shared pool registry; a review-kind
-  entry still subtracts the `default` entry's pool at route time. `pool`
+  `favorites` beside it, so there is no shared pool registry; with
+  `poolDisjoint: true`, a review-kind entry subtracts the `default` entry's
+  pool at route time. `pool`
   carries a boolean-or-object
   meaning, never a string (named pools were removed and a leftover string
   warns and fails closed). One key must never carry both a string and an

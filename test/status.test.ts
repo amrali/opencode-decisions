@@ -202,6 +202,7 @@ describe("rankingSection", () => {
       { route: "Auto Review", review: true, models: ["opencode/strong", "opencode/fast"] },
     ],
     consentBlocked: [] as string[],
+    disjoint: true,
   }
 
   test("absent without a ranking", () => {
@@ -261,6 +262,23 @@ describe("rankingSection", () => {
     )!
     const text = section.lines.map((line) => line.text)
     expect(text).toContain("2. opencode/fast (Auto Review*, Code)")
+  })
+
+  test("without poolDisjoint a shared review route renders without the star", () => {
+    const section = rankingSection(
+      {
+        ...RANKING,
+        disjoint: undefined,
+        routes: [
+          { route: "Auto Review", review: true, models: ["opencode/fast"] },
+          { route: "Auto", review: false, models: ["opencode/fast"] },
+        ],
+      },
+      true,
+    )!
+    const text = section.lines.map((line) => line.text)
+    expect(text).toContain("2. opencode/fast (Auto Review, Auto)")
+    expect(text.join("\n")).not.toContain("route*")
   })
 
   test("no legend without route marks", () => {

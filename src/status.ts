@@ -130,12 +130,14 @@ export function rankingSection(
     }
   }
   const lines: StatusLine[] = [{ text: `leaderboard: ${ranking.source}`, muted: true }]
-  // Which routing entry's pool took each ranked model, for the mark.
+  // Which routing entry's pool took each ranked model, for the mark. The star
+  // only marks an exclusion, and that is opt-in (`poolDisjoint`), so a
+  // shared pool renders the same label on both entries.
   const marks = new Map<string, string[]>()
   let reviewMarks = false
   for (const route of ranking.routes) {
     if (route.review) reviewMarks = true
-    const label = route.review ? `${route.route}*` : route.route
+    const label = route.review && ranking.disjoint ? `${route.route}*` : route.route
     for (const id of route.models) {
       const labels = marks.get(id) ?? []
       if (!labels.includes(label)) labels.push(label)
@@ -149,7 +151,7 @@ export function rankingSection(
   if (marks.size > 0) {
     lines.push({ text: "(route) = a route whose pool can route to this model", muted: true })
   }
-  if (reviewMarks) {
+  if (reviewMarks && ranking.disjoint) {
     lines.push({ text: "route* = review-kind route: its models are excluded from the default cut", muted: true })
   }
   for (const [name, ids] of axes) {

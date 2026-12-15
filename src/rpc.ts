@@ -89,11 +89,13 @@ export interface DecisionStatusAuth {
  * `consentBlocked` lists the models the window excludes because the Console
  * would refuse them under the workspace's training switches. `routes` lists,
  * per routing entry, the models that entry can route to, for the panel's
- * mark. */
+ * mark. `disjoint` reports the effective `poolDisjoint` flag: review-kind
+ * entries' models are excluded from the default cut only when it is on. */
 export interface DecisionStatusRouteMark {
   /** Display title of the routing entry ("Auto", "Auto Review", …). */
   route: string
-  /** Review-kind entry: its models are excluded from the default cut. */
+  /** Review-kind entry. With `poolDisjoint: true` its models are excluded
+   * from the default cut; otherwise the pools may share models. */
   review: boolean
   models: string[]
 }
@@ -107,6 +109,9 @@ export interface DecisionStatusRanking {
   value: string[]
   routes: DecisionStatusRouteMark[]
   consentBlocked: string[]
+  /** Effective `poolDisjoint` behind the route marks; absent (older
+   * snapshots) counts as off. */
+  disjoint?: boolean
 }
 
 /** One read-only snapshot for the /decision-status panel. */
@@ -337,6 +342,7 @@ const methods = {
               },
             },
             consentBlocked: { type: "array", items: STRING },
+            disjoint: { type: "boolean" },
           },
           required: ["source", "cheap", "popular", "strong", "value", "routes", "consentBlocked"],
           additionalProperties: false,

@@ -43,6 +43,7 @@ import {
   percentileRanks,
   poolCut,
   parsePoolProviderOption,
+  parsePoolDisjoint,
   parseBenchmarkViews,
   poolRunCost,
   poolShapeText,
@@ -852,10 +853,11 @@ describe("defaultPoolSplit with inlined cuts", () => {
   const models = [poolModel("cheap", 0.1, 0.2), poolModel("popular", 1, 2), poolModel("strong", 2, 5), poolModel("strong2", 3, 6)]
   const board = ["cheap", "popular", "strong", "strong2"]
 
-  test("configured counts shape each split and keep them disjoint", () => {
+  test("configured counts shape each split and, with disjoint on, keep them disjoint", () => {
     const split = defaultPoolSplit(models, board, {
       default: cut({ cheap: 1, popular: 1, strong: 0, value: 0, topK: 4, minContext: 0 }),
       review: cut({ cheap: 0, popular: 0, strong: 1, topK: 4, minContext: 0 }, "review"),
+      disjoint: true,
     })
     expect(split.review.map((m) => m.modelID)).toEqual(["strong2"])
     expect(split.default.map((m) => m.modelID)).toEqual(["cheap", "popular"])
@@ -909,7 +911,7 @@ describe("defaultPoolSplit", () => {
   ]
 
   test("review takes two strong, the default kind takes cheap and popular", () => {
-    const split = defaultPoolSplit(catalog, leaderboard)
+    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
     // The two strongest remaining by output price.
     expect(split.review.map((m) => m.modelID)).toEqual(["deepseek-v4-pro", "deepseek-v4.1-flash"])
     // Cheapest by list price, then the next-highest usage. Muse Spark is a
@@ -935,12 +937,12 @@ describe("defaultPoolSplit", () => {
   })
 
   test("no benchmark on any model keeps the output-price ranking", () => {
-    const split = defaultPoolSplit(catalog, leaderboard)
+    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
     expect(split.review.map((m) => m.modelID)).toEqual(["deepseek-v4-pro", "deepseek-v4.1-flash"])
   })
 
   test("the pools are disjoint and an unranked free model stays out", () => {
-    const split = defaultPoolSplit(catalog, leaderboard)
+    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
     const keys = [...split.default, ...split.review].map((m) => `${m.providerID}/${m.modelID}`)
     expect(new Set(keys).size).toBe(keys.length)
     expect(keys.some((key) => key.endsWith("/big-pickle"))).toBe(false)
@@ -950,13 +952,14 @@ describe("defaultPoolSplit", () => {
     const split = defaultPoolSplit(
       [poolModel("only", 1, 2), poolModel("other", 3, 4)],
       ["only", "other"],
+      { disjoint: true },
     )
     expect(split.review.map((m) => m.modelID)).toEqual(["other", "only"])
     expect(split.default).toEqual([])
   })
 
   test("no leaderboard at all still yields disjoint pools from cost ranking", () => {
-    const split = defaultPoolSplit(catalog, [])
+    const split = defaultPoolSplit(catalog, [], { disjoint: true })
     const keys = [...split.default, ...split.review].map((m) => `${m.providerID}/${m.modelID}`)
     expect(new Set(keys).size).toBe(keys.length)
     expect(split.review).toHaveLength(2)
@@ -973,7 +976,7 @@ describe("defaultPoolSplit", () => {
     const split = defaultPoolSplit(
       models,
       models.map((model) => model.modelID),
-      { review: cut({ strong: 1, popular: 0 }, "review"), default: cut({ cheap: 2 }) },
+      { review: cut({ strong: 1, popular: 0 }, "review"), default: cut({ cheap: 2 }), disjoint: true },
     )
     // Review keeps the strongest by output; the default kind then refuses the small free
     // tier, the large free tier and anything else that is not paid.
@@ -1030,7 +1033,7 @@ describe("defaultPoolSplit", () => {
   })
 
   test("each pick records the slot it was drawn for", () => {
-    const split = defaultPoolSplit(catalog, leaderboard)
+    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
     expect(split.default.map((m) => m.poolSlot)).toEqual(["cheap", "popular"])
     expect(split.review.map((m) => m.poolSlot)).toEqual(["strong", "strong"])
   })
@@ -1054,7 +1057,7 @@ describe("defaultPoolSplit", () => {
       "mimo-v2.6-pro",
       "minimax-m3.1-flash",
     ]
-    const split = defaultPoolSplit(models, board)
+    const split = defaultPoolSplit(models, board, { disjoint: true })
     // The cheap slot takes MiMo Flash (the lowest observed session cost) and
     // the popular slot admits GLM-5.3-Flash, the best-ranked model review's
     // strength picks left in the window (DeepSeek's top-usage slot is review's
@@ -1292,6 +1295,24 @@ describe("pool size and cost helpers", () => {
     expect(parsePoolProviderOption("  ")).toBeUndefined()
     expect(parsePoolProviderOption(40)).toBeUndefined()
     expect(parsePoolProviderOption(undefined)).toBeUndefined()
+  })
+
+  test("poolDisjoint is opt-in and malformed values keep the pools shared", () => {
+    expect(parsePoolDisjoint(true)).toEqual({ disjoint: true })
+    expect(parsePoolDisjoint(false)).toEqual({ disjoint: false })
+    expect(parsePoolDisjoint(undefined)).toEqual({ disjoint: false })
+    expect(parsePoolDisjoint("yes").disjoint).toBe(false)
+    expect(parsePoolDisjoint("yes").warning).toContain("not a boolean")
+  })
+
+  test("the built-in cuts may pick the same model unless disjoint is enabled", () => {
+    const models = [sizedModel("shared", 0.1, 0.3, 1_000_000), sizedModel("other", 0.2, 0.4, 1_000_000)]
+    const board = models.map((model) => model.modelID)
+    const shared = defaultPoolSplit(models, board)
+    expect(shared.default.concat(shared.review).map((m) => m.modelID)).toContain("shared")
+    const disjoint = defaultPoolSplit(models, board, { disjoint: true })
+    const keys = [...disjoint.default, ...disjoint.review].map((m) => m.modelID)
+    expect(new Set(keys).size).toBe(keys.length)
   })
 
   test("benchmarkViews parses a positive count and clamps it", () => {

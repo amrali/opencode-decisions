@@ -2553,6 +2553,9 @@ export function defaultPoolSplit(
     consent?: TrainingConsent
     /** Catalog-wide benchmark rows for the strong and value axes (see `strengthDetails`). */
     benchmarks?: BenchmarkUniverse
+    /** Keep the two built-in pools disjoint. Off by default: both cuts draw
+     * from the same window, so the best model can serve both entries. */
+    disjoint?: boolean
     /** How many common benchmark views the strong and value axes compare. */
     benchmarkViews?: number
   } = {},
@@ -2570,7 +2573,9 @@ export function defaultPoolSplit(
     views,
   )
   const reviewKeys = new Set(review.map(candidateKey))
-  const defaultWindow = window.filter((model) => !reviewKeys.has(candidateKey(model)))
+  const defaultWindow = options.disjoint
+    ? window.filter((model) => !reviewKeys.has(candidateKey(model)))
+    : window
   return {
     default: poolSlots(
       defaultWindow,
@@ -5419,6 +5424,19 @@ export function parsePoolProviderOption(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined
   const value = raw.trim()
   return value === "" ? undefined : value
+}
+
+/** Parses the `poolDisjoint` plugin option. Only literal `true` turns the
+ * review/default disjointness back on; absent, `false` and malformed values
+ * keep the pools shared, so a dominant model can serve both entries. */
+export function parsePoolDisjoint(raw: unknown): { disjoint: boolean; warning?: string } {
+  if (raw === undefined || raw === null || typeof raw === "boolean") {
+    return { disjoint: raw === true }
+  }
+  return {
+    disjoint: false,
+    warning: `poolDisjoint: ${JSON.stringify(raw)} is not a boolean - keeping the pools shared`,
+  }
 }
 
 /** System One route of a deployment base: the "/systemone" suffix, appended
