@@ -1,4 +1,4 @@
-// Routing lattice tests: pure logic, no plugin host, no live jev.
+// Routing lattice tests: pure logic, no plugin host, no live decision.
 // The judge is scripted; semantic quality against a real endpoint is a
 // separate (offline, keyed) exercise - these fixtures pin the wiring:
 // question building, option resolution, stand-downs, reverts.
@@ -304,7 +304,7 @@ describe("routeTurn: legacy effort flow (model routing off)", () => {
     expect(outcome.recordPin).toBeUndefined()
   })
 
-  test("foreign pick stands down with no jev call; back to Default re-arms", async () => {
+  test("foreign pick stands down with no decision call; back to Default re-arms", async () => {
     let calls = 0
     const stand = await turn(config, {
       lastSwitch: { to: { providerID: "acme", id: "base", variant: "low" }, from: { providerID: "acme", id: "base" } },
@@ -336,11 +336,11 @@ describe("routeTurn: legacy effort flow (model routing off)", () => {
     const outcome = await turn(config, {
       current: { providerID: "acme", modelID: "base", variant: "medium" },
       judge: async () => {
-        throw new Error("jev: 401 - credential rejected")
+        throw new Error("decision: 401 - credential rejected")
       },
     })
     expect(outcome.errors.some((line: string) => line.includes("effort: judge failed"))).toBe(true)
-    expect(outcome.apiFaults).toEqual(["jev: 401 - credential rejected"])
+    expect(outcome.apiFaults).toEqual(["decision: 401 - credential rejected"])
   })
 })
 
@@ -441,7 +441,7 @@ describe("routeTurn: pair mode (effort + model)", () => {
         throw new Error("endpoint down")
       },
     })
-    // The foreign pick stands down before jev is even reached - no judge call,
+    // The foreign pick stands down before decision is even reached - no judge call,
     // no API fault.
     expect(outcome.mode).toBe("stand")
     expect(outcome.apiFaults).toBeUndefined()
@@ -452,7 +452,7 @@ describe("routeTurn: pair mode (effort + model)", () => {
       judge: async () => ({}),
     })
     expect(outcome.errors.some((line: string) => line.includes("malformed response"))).toBe(true)
-    expect(outcome.apiFaults).toEqual(["[jev] route: malformed response (no answers)"])
+    expect(outcome.apiFaults).toEqual(["[decision] route: malformed response (no answers)"])
   })
 
   test("uninterpretable pair answers are failures, reverting an own switch", async () => {
@@ -479,7 +479,7 @@ describe("routeTurn: pair mode (effort + model)", () => {
 })
 
 describe("routeTurn: model-only mode (effort off)", () => {
-  test("keeps the current model when jev says so", async () => {
+  test("keeps the current model when decision says so", async () => {
     const outcome = await turn(MODEL_CONFIG, {
       judge: async () => ({ answers: { route: { choice: "acme/base", confidence: 0.9 } } }),
     })
@@ -569,7 +569,7 @@ describe("candidate model facts", () => {
 // ---------------------------------------------------------------------------
 // Offline fixtures: one scripted judge reply per prompt, asserting the resolved
 // (model, level). The mock encodes the pick itself - these pin the wiring end
-// to end (options -> answer -> switch + pin) so a live-jev eval only has to
+// to end (options -> answer -> switch + pin) so a live-decision eval only has to
 // swap the judge.
 // ---------------------------------------------------------------------------
 

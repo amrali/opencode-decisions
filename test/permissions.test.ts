@@ -1,6 +1,6 @@
 // Plugin approval rules: OpenCode 2-style permission rules ({ action, resource,
 // effect }) resolved against approval requests. Ordered, glob resources,
-// last match wins; unmatched requests fall through to jev.
+// last match wins; unmatched requests fall through to decision.
 
 import { describe, expect, test } from "bun:test"
 import {
@@ -178,7 +178,7 @@ describe("lookupPermission", () => {
     expect(lookupPermission("shell", ["git push origin main"], [...shellGit])?.effect).toBe("deny")
   })
 
-  test("non-matching requests fall through to jev", () => {
+  test("non-matching requests fall through to decision", () => {
     expect(lookupPermission("shell", ["git status"], [...shellGit])).toBe(null)
     expect(lookupPermission("edit", ["git push *"], [...shellGit])).toBe(null)
   })

@@ -1,4 +1,4 @@
-// Escalation tests: pure waiver/grant logic (no plugin host, no jev). The
+// Escalation tests: pure waiver/grant logic (no plugin host, no decision). The
 // request_approval tool and the permission-event wiring in index.ts are thin
 // wrappers; these own the fail-closed semantics of the escalation channel.
 
@@ -59,10 +59,10 @@ describe("escalationHash", () => {
 
 describe("escalationGrantsKey", () => {
   test("scoped per location; empty locations share a fail-safe default", () => {
-    expect(escalationGrantsKey("/repo/a")).toBe("jev-approval-grants//repo/a")
+    expect(escalationGrantsKey("/repo/a")).toBe("decision-approval-grants//repo/a")
     expect(escalationGrantsKey("/repo/b")).not.toBe(escalationGrantsKey("/repo/a"))
-    expect(escalationGrantsKey(undefined)).toBe("jev-approval-grants/default")
-    expect(escalationGrantsKey("")).toBe("jev-approval-grants/default")
+    expect(escalationGrantsKey(undefined)).toBe("decision-approval-grants/default")
+    expect(escalationGrantsKey("")).toBe("decision-approval-grants/default")
   })
 })
 
@@ -150,14 +150,14 @@ describe("pruneEscalationGrants", () => {
 describe("escalationNote", () => {
   test("carries the redacted reason and the enforcement point", () => {
     expect(escalationNote("routine build cleanup", "approval gate")).toBe(
-      "[jev] escalated by agent (approval gate): routine build cleanup",
+      "[decision] escalated by agent (approval gate): routine build cleanup",
     )
   })
 
   test("collapses whitespace, caps length, and survives an empty reason", () => {
-    expect(escalationNote("  a\n\nb  ", "gate")).toBe("[jev] escalated by agent (gate): a b")
-    expect(escalationNote("x".repeat(500), "gate").length).toBeLessThanOrEqual("[jev] escalated by agent (gate): ".length + 400)
-    expect(escalationNote("   ", "gate")).toBe("[jev] escalated by agent (gate): (no reason given)")
+    expect(escalationNote("  a\n\nb  ", "gate")).toBe("[decision] escalated by agent (gate): a b")
+    expect(escalationNote("x".repeat(500), "gate").length).toBeLessThanOrEqual("[decision] escalated by agent (gate): ".length + 400)
+    expect(escalationNote("   ", "gate")).toBe("[decision] escalated by agent (gate): (no reason given)")
   })
 
   test("grant TTL is a bounded day", () => {

@@ -1,4 +1,4 @@
-// Runtime integration test for the multi-provider /jev-models picker: drive
+// Runtime integration test for the multi-provider /decision-models picker: drive
 // the plugin's real setup() with a fake host context - no OpenCode, no
 // network (fetch is stubbed to canned catalog + System One bodies), no host
 // credential store (PATH is emptied so no CLI binary spawns, XDG_DATA_HOME
@@ -58,14 +58,14 @@ const DECISION_CATALOG = {
     opencode: {
       name: "OpenCode",
       models: {
-        "jev-c1": { type: "decision", name: "Console Jev", provider: { api: "https://console.test/api" } },
+        "decision-c1": { type: "decision", name: "Console Decision", provider: { api: "https://console.test/api" } },
       },
     },
     otherp: {
       name: "Other Provider",
       models: {
-        "jev-h1": { type: "decision", name: "Host One", provider: { api: "https://host.test/v1" } },
-        "jev-h2": { type: "decision", name: "Host Two", provider: { api: "https://host.test/v1" } },
+        "decision-h1": { type: "decision", name: "Host One", provider: { api: "https://host.test/v1" } },
+        "decision-h2": { type: "decision", name: "Host Two", provider: { api: "https://host.test/v1" } },
       },
     },
   },
@@ -77,8 +77,8 @@ const REGISTRY = [
     name: "Other Provider",
     settings: { baseURL: "https://host.test/v1", apiKey: "{env:HOST_TEST_KEY}" },
     models: {
-      "jev-h1": { name: "Host One", type: "decision" },
-      "jev-h2": { name: "Host Two", type: "decision" },
+      "decision-h1": { name: "Host One", type: "decision" },
+      "decision-h2": { name: "Host Two", type: "decision" },
     },
   },
 ]
@@ -87,7 +87,7 @@ const GO_CATALOG = {
   data: [
     {
       id: "jev-1.14",
-      name: "Go Jev",
+      name: "Go Decision",
       type: "decision",
       api: { systemone: { base_url: "https://go.test/sysone/v1" } },
       go: { monthly_usage: { go: 10 } },
@@ -130,7 +130,7 @@ function stubFetch(): void {
 }
 
 async function boot(options: Record<string, unknown> = {}, env: Record<string, string | undefined> = {}) {
-  const home = mkdtempSync(join(tmpdir(), "jev-picker-test-"))
+  const home = mkdtempSync(join(tmpdir(), "decision-picker-test-"))
   SCRATCH.push(home)
   pinEnv({
     PATH: "",
@@ -198,9 +198,9 @@ async function boot(options: Record<string, unknown> = {}, env: Record<string, s
   }
   stubFetch()
   await (plugin as any).setup({ ...ctx, options })
-  const rpc = registeredRpc.find((r) => r.descriptor?.id === "jev-config")
+  const rpc = registeredRpc.find((r) => r.descriptor?.id === "decision-config")
   expect(rpc).toBeDefined()
-  const decide = registeredTools.find((t) => t?.name === "decide")
+  const decide = registeredTools.find((t) => t?.name === "judge")
   expect(decide).toBeDefined()
   return { ctx, storage, describe: rpc!.methods.describe, set: rpc!.methods.set, decide }
 }
@@ -223,16 +223,16 @@ async function judge(
   return { fetches: FETCHES.length - before, content: JSON.parse(result.content) }
 }
 
-describe("multi-provider /jev-models picker (fake host, no network)", () => {
+describe("multi-provider /decision-models picker (fake host, no network)", () => {
   test("describe lists every configured provider's decision models in groups", async () => {
     const boot1 = await boot({}, KEYS)
     try {
       const info = await boot1.describe({ sessionID: "ses_x" })
       expect(info.models).toEqual([
-        { id: "opencode/jev-c1", name: "Console Jev", group: "OpenCode" },
-        { id: "opencode-go/jev-1.14", name: "Go Jev", group: "OpenCode Go" },
-        { id: "otherp/jev-h1", name: "Host One", group: "Other Provider" },
-        { id: "otherp/jev-h2", name: "Host Two", group: "Other Provider" },
+        { id: "opencode/decision-c1", name: "Console Decision", group: "OpenCode" },
+        { id: "opencode-go/jev-1.14", name: "Go Decision", group: "OpenCode Go" },
+        { id: "otherp/decision-h1", name: "Host One", group: "Other Provider" },
+        { id: "otherp/decision-h2", name: "Host Two", group: "Other Provider" },
       ])
     } finally {
       ;(stubFetch as any).restore()
@@ -247,10 +247,10 @@ describe("multi-provider /jev-models picker (fake host, no network)", () => {
 
       // The pin's ping goes to the host provider's route with its key, and
       // the request body carries the bare model id.
-      expect(await boot1.set({ sessionID: "ses_a", model: "otherp/jev-h1" })).toEqual({ ok: true })
+      expect(await boot1.set({ sessionID: "ses_a", model: "otherp/decision-h1" })).toEqual({ ok: true })
       expect(hostPings().length).toBe(1)
       expect(hostPings()[0]!.auth).toBe("Bearer host-key")
-      expect(hostPings()[0]!.model).toBe("jev-h1")
+      expect(hostPings()[0]!.model).toBe("decision-h1")
       expect(hostPings()[0]!.ping).toBe(true)
 
       // The judged call rides the same route and key.
@@ -258,7 +258,7 @@ describe("multi-provider /jev-models picker (fake host, no network)", () => {
       expect(first.fetches).toBe(1)
       const judged = hostPings().at(-1)!
       expect(judged.auth).toBe("Bearer host-key")
-      expect(judged.model).toBe("jev-h1")
+      expect(judged.model).toBe("decision-h1")
       expect(judged.ping).toBe(false)
       expect(first.content.answers).toEqual({ q: "yes" })
       expect(first.content.cached).toBe(false)
@@ -296,11 +296,11 @@ describe("multi-provider /jev-models picker (fake host, no network)", () => {
     try {
       const consolePings = () => FETCHES.filter((f) => f.url === "https://console.test/api/systemone")
       const before = consolePings().length
-      expect(await boot1.set({ sessionID: "ses_own", model: "opencode/jev-c1" })).toEqual({ ok: true })
+      expect(await boot1.set({ sessionID: "ses_own", model: "opencode/decision-c1" })).toEqual({ ok: true })
       expect(consolePings().length).toBe(before + 1)
       const ping = consolePings().at(-1)!
       expect(ping.auth).toBeUndefined()
-      expect(ping.model).toBe("jev-c1")
+      expect(ping.model).toBe("decision-c1")
     } finally {
       ;(stubFetch as any).restore()
     }
@@ -309,9 +309,9 @@ describe("multi-provider /jev-models picker (fake host, no network)", () => {
   test("describe reports the pick it served", async () => {
     const boot1 = await boot({}, KEYS)
     try {
-      await boot1.set({ sessionID: "ses_c", model: "otherp/jev-h2" })
+      await boot1.set({ sessionID: "ses_c", model: "otherp/decision-h2" })
       const info = await boot1.describe({ sessionID: "ses_c" })
-      expect(info.pick).toBe("otherp/jev-h2")
+      expect(info.pick).toBe("otherp/decision-h2")
     } finally {
       ;(stubFetch as any).restore()
     }
@@ -321,8 +321,8 @@ describe("multi-provider /jev-models picker (fake host, no network)", () => {
     const boot1 = await boot({}, {})
     try {
       const info = await boot1.describe({ sessionID: "ses_x" })
-      expect(info.models.map((m: any) => m.id)).toContain("otherp/jev-h1")
-      await boot1.set({ sessionID: "ses_nocred", model: "otherp/jev-h1" })
+      expect(info.models.map((m: any) => m.id)).toContain("otherp/decision-h1")
+      await boot1.set({ sessionID: "ses_nocred", model: "otherp/decision-h1" })
       let thrown = ""
       try {
         await boot1.decide.execute(
@@ -339,11 +339,11 @@ describe("multi-provider /jev-models picker (fake host, no network)", () => {
   })
 
   test("a custom models option adds flat refs without hiding configured providers", async () => {
-    const boot1 = await boot({ models: ["jev-x"] }, KEYS)
+    const boot1 = await boot({ models: ["decision-x"] }, KEYS)
     try {
       const info = await boot1.describe({ sessionID: "ses_x" })
-      expect(info.models.map((m: any) => m.id)).toContain("jev-x")
-      expect(info.models.map((m: any) => m.id)).toContain("otherp/jev-h1")
+      expect(info.models.map((m: any) => m.id)).toContain("decision-x")
+      expect(info.models.map((m: any) => m.id)).toContain("otherp/decision-h1")
     } finally {
       ;(stubFetch as any).restore()
     }

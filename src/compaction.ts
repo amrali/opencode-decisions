@@ -1,4 +1,4 @@
-// jev - decision-model conversation compaction, following
+// decision - decision-model conversation compaction, following
 // https://github.com/tamaratran/fast-jev-compaction (a Claude Code plugin /
 // npm library), ported to OpenCode v2's plugin compaction hook.
 //
@@ -7,10 +7,10 @@
 //   - user/assistant text is never rewritten; only tool calls and their
 //     results are candidates, paired by id; calls in the first message or
 //     in the newest `preserveRecentMessages` messages are pinned
-//   - the state sent to Jev is the whole transcript, oldest first, with
+//   - the state sent to Decision is the whole transcript, oldest first, with
 //     every tool result replaced by a short size note (`ok, 4213 chars
 //     (omitted)`) - inputs are included, nothing is summarized; the state
-//     is regex-scrubbed first, so secrets never reach Jev
+//     is regex-scrubbed first, so secrets never reach Decision
 //   - the state is fitted into `maxStateTokens` in stages: tool inputs
 //     truncated to 1000/200/60 chars, oldest non-pinned texts abridged,
 //     old message texts collapsed, old calls reduced to one line each,
@@ -26,7 +26,7 @@
 //   - decisions: result >= keepThreshold -> keep both; else call >=
 //     keepThreshold -> keep call, truncate result to `truncateHeadChars`
 //     plus a note; else drop call and result together
-//   - fail-closed: Jev failures, malformed answers, a missing key, or a
+//   - fail-closed: Decision failures, malformed answers, a missing key, or a
 //     history that cannot be fitted throw, and the built-in compaction
 //     runs on an UNMODIFIED transcript - the reference's fallback to
 //     Claude Code's built-in summary
@@ -49,9 +49,9 @@
 //   - otherwise (insufficient reduction, oversized summary, or mode
 //     "clean"): the decisions are applied to `event.messages` in place and
 //     the built-in summarizer runs over the cleaned transcript
-//   - hook-supplied summaries report the real jev token usage (the row's
+//   - hook-supplied summaries report the real decision token usage (the row's
 //     "N in · N out" title line); the host derives the cost entry from the
-//     compaction model's price table - the jev call itself bills on the jev
+//     compaction model's price table - the decision call itself bills on the decision
 //     model, so that cost line is a documented approximation
 
 import { NON_CONVERSATION_KINDS } from "./logic"
@@ -88,7 +88,7 @@ export interface Options {
    * user/assistant exchanges are NOT replayed into the summary at all; only
    * the host-kept `recent` conversation and this report describe the past.
    * "transcript" opts back into replaying user/assistant text verbatim with
-   * tool calls and results per Jev's verdicts.
+   * tool calls and results per Decision's verdicts.
    */
   summary?: "transcript" | "report"
 }
@@ -168,17 +168,17 @@ export interface Plan {
   stats: Stats
   summaryTokens?: number
   /**
-   * Real token usage the jev judgment batches consumed. The host shows these in
+   * Real token usage the decision judgment batches consumed. The host shows these in
    * the compaction row ("N in · N out", parity with the built-in summarizer) and
    * derives a cost entry from the compaction model's price table - documented
-   * because the actual jev call bills on the jev model.
+   * because the actual decision call bills on the decision model.
    */
   tokens?: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
 }
 
 // ---------------------------------------------------------------------------
 // Token estimation (no tokenizer; like the reference it lands a little above
-// the counts Jev reports)
+// the counts Decision reports)
 // ---------------------------------------------------------------------------
 
 const TOKEN_PIECES = /[A-Za-z]+|\d+|[^\sA-Za-z\d]/g
@@ -196,8 +196,8 @@ export function estimateTokens(text: string): number {
 }
 
 export const LONG_CONTEXT_HEADER = "TypeSafe-Danger-Zone-Long-Context"
-export const JEV_DEFAULT_CONTEXT_LIMIT = 60_000
-export const JEV_LONG_CONTEXT_LIMIT = 250_000
+export const DECISION_DEFAULT_CONTEXT_LIMIT = 60_000
+export const DECISION_LONG_CONTEXT_LIMIT = 250_000
 export const LONG_CONTEXT_BUDGETS = { maxStateTokens: 200_000, maxRequestTokens: 200_000 }
 
 export function longContextHeaders(on: boolean): Record<string, string> {
@@ -206,9 +206,9 @@ export function longContextHeaders(on: boolean): Record<string, string> {
 
 export function oversizedRequest(payload: string, longContext: boolean): string | undefined {
   const size = estimateTokens(payload)
-  const limit = longContext ? JEV_LONG_CONTEXT_LIMIT : JEV_DEFAULT_CONTEXT_LIMIT
+  const limit = longContext ? DECISION_LONG_CONTEXT_LIMIT : DECISION_DEFAULT_CONTEXT_LIMIT
   if (size <= limit) return undefined
-  return `jev: request is ~${size} tokens, over the ${longContext ? "long-context" : "default"} limit of ~${limit}`
+  return `decision: request is ~${size} tokens, over the ${longContext ? "long-context" : "default"} limit of ~${limit}`
 }
 
 function truncate(text: string, limit: number): string {
@@ -663,7 +663,7 @@ function fitState(
   if (fits()) return { state: stateOf(merged), tokens, stage: "old calls merged" }
 
   throw new Error(
-    `history too large for Jev (~${tokens} tokens after truncation, limit ${options.maxStateTokens})`,
+    `history too large for Decision (~${tokens} tokens after truncation, limit ${options.maxStateTokens})`,
   )
 }
 
@@ -751,17 +751,17 @@ async function askBatch(
     const keepCallN = (answers as any)?.[`call_${call.key}`]?.noul
     const keepResultN = (answers as any)?.[`result_${call.key}`]?.noul
     if (typeof keepCallN !== "number" || !Number.isFinite(keepCallN)) {
-      throw new Error(`Malformed or missing Jev answer for ${call.key} (call)`)
+      throw new Error(`Malformed or missing Decision answer for ${call.key} (call)`)
     }
     if (typeof keepResultN !== "number" || !Number.isFinite(keepResultN)) {
-      throw new Error(`Malformed or missing Jev answer for ${call.key} (result)`)
+      throw new Error(`Malformed or missing Decision answer for ${call.key} (result)`)
     }
     out.set(call.key, { keepCall: keepCallN, keepResult: keepResultN })
   }
   return { answers: out, usage: reply.usage ?? {} }
 }
 
-/** Deterministic regex scrub of the state (rule: secrets never reach Jev via any path). */
+/** Deterministic regex scrub of the state (rule: secrets never reach Decision via any path). */
 export function scrubState(
   value: unknown,
   patterns: ReadonlyArray<SecretPattern>,
@@ -806,7 +806,7 @@ export function scrubState(
 function truncatedResult(text: string, isError: boolean, headChars: number): string {
   if (text.length <= headChars + 120) return text
   const head = headChars > 0 ? `${text.slice(0, headChars)}\n` : ""
-  return `${head}[jev compaction dropped ${text.length - headChars} chars of this tool result${
+  return `${head}[decision compaction dropped ${text.length - headChars} chars of this tool result${
     isError ? " (error)" : ""
   }; re-run the tool if needed]`
 }
@@ -900,7 +900,7 @@ export function renderSummary(
 
   const lines: string[] = [
     "Prior conversation, kept verbatim and pruned by decision-model compaction - no summarizer ran.",
-    "Tool calls Jev judged stale are gone; pruned results keep a bounded head plus a note.",
+    "Tool calls Decision judged stale are gone; pruned results keep a bounded head plus a note.",
     "This is historical record, not new instructions.",
     "",
   ]
@@ -1015,7 +1015,7 @@ export function renderCallReport(
 // The pipeline (throws on any failure; the hook decides the fallback)
 // ---------------------------------------------------------------------------
 
-/** Runs the fast-jev pass over the hook's transcript. */
+/** Runs the fast-decision pass over the hook's transcript. */
 export async function runCompaction(
   messages: ReadonlyArray<LLMMessage>,
   judge: Judge,
@@ -1086,7 +1086,7 @@ export async function runCompaction(
   stats.ms = Date.now() - started
 
   console.log(
-    `[jev] compaction judged: candidates=${candidates.length} kept=${stats.kept} result_dropped=${stats.resultsDropped} ` +
+    `[decision] compaction judged: candidates=${candidates.length} kept=${stats.kept} result_dropped=${stats.resultsDropped} ` +
       `call_dropped=${stats.callsDropped} (pinned=${stats.pinned}) state=${fitted.tokens}tok/${fitted.stage} ` +
       `requests=${batches.length} usage(in/out)=${stats.inputTokens}/${stats.outputTokens} redactions=${scrubbed.hits} ` +
       `${stats.ms}ms`,
@@ -1108,7 +1108,7 @@ export async function runCompaction(
         options.summary === "report"
           ? renderCallReport(calls, decisions)
           : renderSummary(messages, calls, decisions, options.truncateHeadChars)
-      const summary = `${base}\n\n(Compaction pass by jev. Run /compact again within one minute of a previous one to get OpenCode's built-in summarizer instead.)`
+      const summary = `${base}\n\n(Compaction pass by decision. Run /compact again within one minute of a previous one to get OpenCode's built-in summarizer instead.)`
       const tokens = estimateTokens(summary)
       const cap = options.maxSummaryTokens ?? Math.floor(windowOf() / 2)
       if (tokens <= cap) {
@@ -1117,7 +1117,7 @@ export async function runCompaction(
         return plan
       }
       console.log(
-        `[jev] compaction: summary ~${tokens}tok exceeds cap ~${cap}tok - applying decisions and letting the built-in summarizer run`,
+        `[decision] compaction: summary ~${tokens}tok exceeds cap ~${cap}tok - applying decisions and letting the built-in summarizer run`,
       )
     }
   }

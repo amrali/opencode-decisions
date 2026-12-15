@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 // TUI event-audit panel. Pure renderer: src/tui.ts owns every RPC
-// subscription, reconnect, and the durable `jev-audit` store; this module
+// subscription, reconnect, and the durable `decision-audit` store; this module
 // only filters, selects, and renders it. Keep it free of ./rpc imports (see
 // AGENTS.md: panels must not subscribe themselves).
 //
@@ -125,7 +125,7 @@ function filterName(filter: AuditFilter): string {
 
 function panelText(entries: readonly AuditEntry[], filter: AuditFilter): string {
   const noun = entries.length === 1 ? "entry" : "entries"
-  const lines = [`jev audit — ${entries.length} ${filter === "all" ? noun : filterName(filter) + " " + noun}`]
+  const lines = [`decision audit — ${entries.length} ${filter === "all" ? noun : filterName(filter) + " " + noun}`]
   for (const entry of entries) {
     lines.push(`${toneGlyph(entry.tone)} ${timeOf(entry)} ${entry.kind} ${decisionOf(entry)} ${subjectOf(entry)}`.trimEnd())
     lines.push(`  ${detailBlock(entry).replace(/\n/g, "\n  ")}`)
@@ -133,7 +133,7 @@ function panelText(entries: readonly AuditEntry[], filter: AuditFilter): string 
   return lines.join("\n")
 }
 
-const rowDomID = (id: string): string => `jev-audit-row-${id}`
+const rowDomID = (id: string): string => `decision-audit-row-${id}`
 
 function Panel(props: {
   store: readonly [Store, unknown]
@@ -235,7 +235,7 @@ function Panel(props: {
       ok = props.context.renderer?.copyToClipboardOSC52?.(text) === true
     } catch {}
     props.context.ui.toast.show({
-      title: "jev-audit",
+      title: "decision-audit",
       message: ok ? `copied ${what}` : "clipboard unavailable - this terminal rejected OSC52",
       variant: ok ? "success" : "warning",
       duration: 4_000,
@@ -253,46 +253,46 @@ function Panel(props: {
   }
   const navigationHints = (): string => {
     if ((props.panel.width ?? 0) < 88) {
-      return `${key("jev.audit.down", "j")}/${key("jev.audit.up", "k")} select · ${key("jev.audit.expand", "enter")} expand · ${key("jev.audit.copy-row", "y")} copy · ${key("jev.audit.deselect", "d")} follow · esc/q close`
+      return `${key("decision.audit.down", "j")}/${key("decision.audit.up", "k")} select · ${key("decision.audit.expand", "enter")} expand · ${key("decision.audit.copy-row", "y")} copy · ${key("decision.audit.deselect", "d")} follow · esc/q close`
     }
-    return `${key("jev.audit.down", "j")}/${key("jev.audit.up", "k")} select · ${key("jev.audit.top", "g")}/G top/bottom · ${key("jev.audit.expand", "enter")} expand · ${key("jev.audit.copy-row", "y")} copy · ${key("jev.audit.copy", "c")} copy all · ${key("jev.audit.deselect", "d")} follow · ${key("jev.audit.fullscreen", "f")} fullscreen · esc/q close`
+    return `${key("decision.audit.down", "j")}/${key("decision.audit.up", "k")} select · ${key("decision.audit.top", "g")}/G top/bottom · ${key("decision.audit.expand", "enter")} expand · ${key("decision.audit.copy-row", "y")} copy · ${key("decision.audit.copy", "c")} copy all · ${key("decision.audit.deselect", "d")} follow · ${key("decision.audit.fullscreen", "f")} fullscreen · esc/q close`
   }
 
   props.context.keymap.layer(() => ({
     mode: "global",
     commands: [
       {
-        id: "jev.audit.close",
-        title: "Close jev audit",
+        id: "decision.audit.close",
+        title: "Close decision audit",
         bind: "escape",
         run: () => props.panel.close(),
       },
       {
-        id: "jev.audit.close-q",
-        title: "Close jev audit",
+        id: "decision.audit.close-q",
+        title: "Close decision audit",
         bind: "q",
         run: () => props.panel.close(),
       },
       {
-        id: "jev.audit.fullscreen",
-        title: "Toggle jev audit fullscreen",
+        id: "decision.audit.fullscreen",
+        title: "Toggle decision audit fullscreen",
         bind: "f",
         run: () => props.panel.toggleFullscreen(),
       },
       {
-        id: "jev.audit.down",
+        id: "decision.audit.down",
         title: "Select next audit row",
         bind: "j",
         run: () => moveSelection(1),
       },
       {
-        id: "jev.audit.up",
+        id: "decision.audit.up",
         title: "Select previous audit row",
         bind: "k",
         run: () => moveSelection(-1),
       },
       {
-        id: "jev.audit.top",
+        id: "decision.audit.top",
         title: "Audit oldest",
         bind: "g",
         run: () => {
@@ -301,7 +301,7 @@ function Panel(props: {
         },
       },
       {
-        id: "jev.audit.bottom",
+        id: "decision.audit.bottom",
         title: "Audit newest",
         bind: "shift+g",
         run: () => {
@@ -310,25 +310,25 @@ function Panel(props: {
         },
       },
       {
-        id: "jev.audit.deselect",
+        id: "decision.audit.deselect",
         title: "Deselect audit row and follow newest",
         bind: "d",
         run: deselect,
       },
       {
-        id: "jev.audit.expand",
+        id: "decision.audit.expand",
         title: "Toggle selected audit row",
         bind: "return",
         run: toggleSelected,
       },
       {
-        id: "jev.audit.expand-space",
+        id: "decision.audit.expand-space",
         title: "Toggle selected audit row",
         bind: "space",
         run: toggleSelected,
       },
       {
-        id: "jev.audit.copy-row",
+        id: "decision.audit.copy-row",
         title: "Copy selected audit row",
         bind: "y",
         run: () => {
@@ -337,34 +337,34 @@ function Panel(props: {
         },
       },
       {
-        id: "jev.audit.copy",
-        title: "Copy jev audit",
+        id: "decision.audit.copy",
+        title: "Copy decision audit",
         bind: "c",
         run: () => copy(panelText(entries(), view().filter ?? "all"), filterLabel() === "all" ? "all entries" : "filtered entries"),
       },
-      { id: "jev.audit.filter-all", title: "Jev audit filter: all", bind: "a", run: () => setFilter("all") },
+      { id: "decision.audit.filter-all", title: "Decision audit filter: all", bind: "a", run: () => setFilter("all") },
       {
-        id: "jev.audit.filter-anomaly",
-        title: "Jev audit filter: anomalies",
+        id: "decision.audit.filter-anomaly",
+        title: "Decision audit filter: anomalies",
         bind: "n",
         run: () => setFilter("anomaly"),
       },
-      { id: "jev.audit.filter-screen", title: "Jev audit filter: screen", bind: "s", run: () => setFilter("screen") },
-      { id: "jev.audit.filter-error", title: "Jev audit filter: errors", bind: "e", run: () => setFilter("error") },
+      { id: "decision.audit.filter-screen", title: "Decision audit filter: screen", bind: "s", run: () => setFilter("screen") },
+      { id: "decision.audit.filter-error", title: "Decision audit filter: errors", bind: "e", run: () => setFilter("error") },
       {
-        id: "jev.audit.filter-approval",
-        title: "Jev audit filter: approvals",
+        id: "decision.audit.filter-approval",
+        title: "Decision audit filter: approvals",
         bind: "p",
         run: () => setFilter("approval"),
       },
-      { id: "jev.audit.filter-scrub", title: "Jev audit filter: scrub", bind: "r", run: () => setFilter("scrub") },
+      { id: "decision.audit.filter-scrub", title: "Decision audit filter: scrub", bind: "r", run: () => setFilter("scrub") },
       {
-        id: "jev.audit.filter-warning",
-        title: "Jev audit filter: warnings",
+        id: "decision.audit.filter-warning",
+        title: "Decision audit filter: warnings",
         bind: "w",
         run: () => setFilter("warning"),
       },
-      { id: "jev.audit.filter-config", title: "Jev audit filter: config", bind: "x", run: () => setFilter("config") },
+      { id: "decision.audit.filter-config", title: "Decision audit filter: config", bind: "x", run: () => setFilter("config") },
     ],
   }))
 
@@ -372,7 +372,7 @@ function Panel(props: {
     <box flexDirection="column" flexGrow={1} height="100%" minHeight={0} paddingLeft={1} paddingRight={1} {...NO_SELECT}>
       <box flexShrink={0} flexDirection="row" gap={1} marginBottom={1}>
         {reactiveChild(() => (
-          <text flexShrink={0} selectable={false}>{`jev audit — ${total()} entries · filter: ${filterLabel()} ·`}</text>
+          <text flexShrink={0} selectable={false}>{`decision audit — ${total()} entries · filter: ${filterLabel()} ·`}</text>
         ))}
         {reactiveChild(() => {
           const current = view().filter
@@ -475,16 +475,16 @@ interface PanelContext {
 }
 
 export default {
-  id: "atvari.jev.tui.audit",
+  id: "atvari.decision.tui.audit",
   setup(context: PanelContext) {
     const store = context.storage.store<Store>(AUDIT_STORE_KEY, { initial: { items: [] }, key: "id" })
-    const view = context.storage.memory<ViewStore>("jev-audit-view", {
+    const view = context.storage.memory<ViewStore>("decision-audit-view", {
       initial: { filter: "all", expanded: {} },
     })
     const unslot = context.ui.slot?.({
       append: "session.panel",
       render: (input: PanelInput) =>
-        input?.name === "jev-audit" ? <Panel store={store} view={view} context={context} panel={input} /> : null,
+        input?.name === "decision-audit" ? <Panel store={store} view={view} context={context} panel={input} /> : null,
     })
     return async () => {
       unslot?.()

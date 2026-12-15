@@ -17,9 +17,9 @@ process.env.OPENCODE_BIN = "/bin/false"
 // one store-family pin: with the subprocess neutralized, the db-backed
 // channel compensates - keep it away from the operator's real store here
 // (bun caches homedir(), so the XDG path pin is the effective one)
-process.env.XDG_DATA_HOME = `/tmp/jev-nostore-${process.pid}`
+process.env.XDG_DATA_HOME = `/tmp/decision-nostore-${process.pid}`
 
-// No JEV_ENDPOINT any more: pin the offline behavior with a fetch stub that
+// No DECISION_ENDPOINT any more: pin the offline behavior with a fetch stub that
 // fails like a refused port (fast local throw, no network). Discovery fails
 // -> the baked Console route stays; the init ping fails -> every judged
 // feature is faulted closed, exactly the state the routing below must
@@ -63,7 +63,7 @@ function makeHost(opts: {
       screen: { enabled: false },
       auto: opts.auto ?? { candidates: opts.candidates ?? ["munito/cheap"] },
     },
-    location: { directory: "/tmp/jev-route-boot" },
+    location: { directory: "/tmp/decision-route-boot" },
     app: { version: "0.0.0-test" },
     storage: {
       get: async () => undefined,

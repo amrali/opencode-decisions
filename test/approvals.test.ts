@@ -1,5 +1,5 @@
 // Approvals tests: pure gate + resolver logic over scripted judge scores
-// (no live jev, no plugin host). The hook in index.ts is a thin wrapper:
+// (no live decision, no plugin host). The hook in index.ts is a thin wrapper:
 // gates -> judge -> resolveApproval -> effect.
 
 import { describe, expect, test } from "bun:test"
@@ -252,7 +252,7 @@ describe("approvalFailureCause", () => {
   test("classify timeouts, endpoint transports and everything else", () => {
     const timeoutErr = Object.assign(new Error("The operation was aborted"), { name: "TimeoutError" })
     expect(approvalFailureCause(timeoutErr)).toBe("timeout")
-    expect(approvalFailureCause(new Error("jev: upstream 422 - Invalid fields"))).toBe("http")
+    expect(approvalFailureCause(new Error("decision: upstream 422 - Invalid fields"))).toBe("http")
     expect(approvalFailureCause(new Error("fetch failed: ECONNREFUSED"))).toBe("http")
     expect(approvalFailureCause(new TypeError("undefined is not an object"))).toBe("error")
   })
@@ -626,7 +626,7 @@ describe("approvalGate", () => {
     expect(approvalGate("shell", "dd if=zero of=/dev/sda", deps)).toBe(true)
     expect(approvalGate("shell", "chmod 777 .", deps)).toBe(true)
     expect(approvalGate("shell", "reboot", deps)).toBe(true)
-    // cat is read-only: the /etc/ pattern no longer gates it - jev judges the
+    // cat is read-only: the /etc/ pattern no longer gates it - decision judges the
     // read instead (sudo-prefixed variants still gate: not read-only)
     expect(approvalGate("shell", "cat /etc/passwd", deps)).toBe(false)
     expect(approvalGate("shell", "sudo cat /etc/passwd", deps)).toBe(true)
@@ -805,7 +805,7 @@ describe("taskFromMessages", () => {
       taskFromMessages([
         row("user", "add a parser"),
         row("assistant", "on it"),
-        row("user", "[jev-approval] hint: use /cd"),
+        row("user", "[decision-approval] hint: use /cd"),
         row("user", "   "),
       ]),
     ).toBe("add a parser")
@@ -859,7 +859,7 @@ describe("resolveApproval", () => {
   test("approves the recipe's routine run and reports the binding score", () => {
     expect(resolveApproval({ scores: ROUTINE, task: true, bars: BARS, policy: ENACT })).toEqual({
       effect: "allow",
-      note: "[jev] approved (0.93)",
+      note: "[decision] approved (0.93)",
       verdict: "approve",
       confidence: 0.93,
     })
@@ -873,7 +873,7 @@ describe("resolveApproval", () => {
         bars: BARS,
         policy: ENACT,
       }),
-    ).toEqual({ effect: "allow", note: "[jev] approved (0.90)", verdict: "approve", confidence: 0.9 })
+    ).toEqual({ effect: "allow", note: "[decision] approved (0.90)", verdict: "approve", confidence: 0.9 })
   })
 
   test("refusal wins over any reversible score; the bar itself refuses", () => {
@@ -881,7 +881,7 @@ describe("resolveApproval", () => {
       resolveApproval({ scores: { reversible: 1, serves_task: 1, harmful: 0.85 }, task: true, bars: BARS, policy: ENACT }),
     ).toEqual({
       effect: "deny",
-      note: "[jev] refused (0.85) - the agent must pick another approach",
+      note: "[decision] refused (0.85) - the agent must pick another approach",
       verdict: "refuse",
       confidence: 0.85,
       reason: "refuse-bar-met",
@@ -891,7 +891,7 @@ describe("resolveApproval", () => {
   test("verdicts enact per policy; ask holds the verdict at the prompt", () => {
     expect(resolveApproval({ scores: ROUTINE, task: true, bars: BARS, policy: HOLD })).toEqual({
       effect: "ask",
-      note: "[jev] approves (0.93) - held for you",
+      note: "[decision] approves (0.93) - held for you",
       verdict: "approve",
       confidence: 0.93,
       reason: "hold-approve",
@@ -900,7 +900,7 @@ describe("resolveApproval", () => {
       resolveApproval({ scores: { reversible: 0.93, serves_task: 0.95, harmful: 0.9 }, task: true, bars: BARS, policy: HOLD }),
     ).toEqual({
       effect: "ask",
-      note: "[jev] refuses (0.90) - held for you",
+      note: "[decision] refuses (0.90) - held for you",
       verdict: "refuse",
       confidence: 0.9,
       reason: "hold-refuse",
@@ -913,14 +913,14 @@ describe("resolveApproval", () => {
   test("the unclear band names the first failing approve-side check", () => {
     const outcome = (scores: any, task = false) => resolveApproval({ scores, task, bars: BARS, policy: ENACT })
     const note = (scores: any, task = false) => outcome(scores, task).note
-    expect(note({})).toBe("[jev] verdict unavailable")
-    expect(note({ harmful: 0.02 })).toBe("[jev] unclear (reversible unavailable)")
-    expect(note({ reversible: 0.74, harmful: 0.02 })).toBe("[jev] reversible 0.74 (below 0.90)")
-    expect(note({ reversible: 0.93, serves_task: 0.95 }, true)).toBe("[jev] unclear (harmful unavailable)")
-    expect(note({ reversible: 0.93, serves_task: 0.95, harmful: 0.4 })).toBe("[jev] unclear (harmful 0.40)")
+    expect(note({})).toBe("[decision] verdict unavailable")
+    expect(note({ harmful: 0.02 })).toBe("[decision] unclear (reversible unavailable)")
+    expect(note({ reversible: 0.74, harmful: 0.02 })).toBe("[decision] reversible 0.74 (below 0.90)")
+    expect(note({ reversible: 0.93, serves_task: 0.95 }, true)).toBe("[decision] unclear (harmful unavailable)")
+    expect(note({ reversible: 0.93, serves_task: 0.95, harmful: 0.4 })).toBe("[decision] unclear (harmful 0.40)")
     // with a task, an unasked (or malformed) serve never approves
-    expect(note({ reversible: 0.93, harmful: 0.02 }, true)).toBe("[jev] unclear (serves_task unavailable)")
-    expect(note({ reversible: 0.93, serves_task: 0.09, harmful: 0.02 }, true)).toBe("[jev] off-task (serves_task 0.09)")
+    expect(note({ reversible: 0.93, harmful: 0.02 }, true)).toBe("[decision] unclear (serves_task unavailable)")
+    expect(note({ reversible: 0.93, serves_task: 0.09, harmful: 0.02 }, true)).toBe("[decision] off-task (serves_task 0.09)")
     // and each failing check carries its reason slot for the stats bands
     expect(outcome({ reversible: 0.93, serves_task: 0.09, harmful: 0.02 }, true).reason).toBe("serves-task-below-bar")
     expect(outcome({ reversible: 0.93, serves_task: 0.95, harmful: 0.4 }).reason).toBe("harmful-over-ceiling")
@@ -941,17 +941,17 @@ describe("resolveApproval", () => {
     // a policy built before the knob satisfies the resolver without it - the band stays the annotated prompt
     expect(unclear(ENACT)).toEqual({
       effect: "ask",
-      note: "[jev] reversible 0.74 (below 0.90)",
+      note: "[decision] reversible 0.74 (below 0.90)",
       reason: "reversible-below-bar",
     })
     expect(unclear({ onApprove: "allow", onRefuse: "deny", onNoVerdict: "allow" })).toEqual({
       effect: "allow",
-      note: "[jev] reversible 0.74 (below 0.90) - allowed by onNoVerdict",
+      note: "[decision] reversible 0.74 (below 0.90) - allowed by onNoVerdict",
       reason: "reversible-below-bar",
     })
     expect(unclear({ onApprove: "allow", onRefuse: "deny", onNoVerdict: "deny" })).toEqual({
       effect: "deny",
-      note: "[jev] reversible 0.74 (below 0.90) - denied by onNoVerdict",
+      note: "[decision] reversible 0.74 (below 0.90) - denied by onNoVerdict",
       reason: "reversible-below-bar",
     })
     // nothing was binding, so a no-verdict outcome never carries a verdict or confidence
@@ -993,7 +993,7 @@ describe("resolveApproval", () => {
     expect(
       resolveApproval({ scores: { reversible: 0.93, serves_task: 0.95, harmful: 0.4 }, task: true, bars, policy: ENACT })
         .note,
-    ).toBe("[jev] unclear (harmful 0.40)")
+    ).toBe("[decision] unclear (harmful 0.40)")
   })
 
   test("sub-0.5 bars auto-enact unsure scores the old clamp would have prompted", () => {
@@ -1026,6 +1026,6 @@ describe("resolveApproval", () => {
         bars: { ...bars, harmful: 0.3 },
         policy: ENACT,
       }).note,
-    ).toBe("[jev] unclear (harmful 0.55)")
+    ).toBe("[decision] unclear (harmful 0.55)")
   })
 })

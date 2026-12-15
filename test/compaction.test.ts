@@ -30,14 +30,14 @@ describe("renderSummary", () => {
         message("system", SYSTEM_CATALOG),
         message("system", "The Code Mode tool catalog has changed again."),
         message("user", "How does compaction work?"),
-        message("assistant", "Jev decides which calls stay verbatim."),
+        message("assistant", "Decision decides which calls stay verbatim."),
       ],
       collectCalls([], 6),
       new Map(),
       300,
     )
     expect(summary).toContain("[user]\nHi, what's my best task?")
-    expect(summary).toContain("Jev decides which calls stay verbatim.")
+    expect(summary).toContain("Decision decides which calls stay verbatim.")
     expect(summary).not.toContain("Code Mode")
     expect(summary).not.toContain("Available tools")
     expect(summary).not.toContain("hanged again")
@@ -309,7 +309,7 @@ describe("contextMessages", () => {
     },
     { id: "m3", type: "model-switched", model: { providerID: "p", id: "m" } },
     { id: "m4", type: "idle" },
-    { id: "m5", type: "synthetic", text: "[jev] notice" },
+    { id: "m5", type: "synthetic", text: "[decision] notice" },
   ]
 
   test("normalizes flat rows into call/result messages for the compaction primitives", () => {
@@ -364,7 +364,7 @@ describe("contextMessages", () => {
   })
 
   test("compaction rows keep the summary and the host's recent window in the estimate", () => {
-    const summary = "older history removed by jev"
+    const summary = "older history removed by decision"
     const recent = "[User]: hi\n[Assistant tool call]: bash {\"cmd\":\"ls\"}"
     const messages = contextMessages([
       { id: "c1", type: "compaction", summary, metadata: { keepID: "m1", recent } },

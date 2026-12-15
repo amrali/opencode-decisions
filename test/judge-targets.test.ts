@@ -30,7 +30,7 @@ afterAll(() => {
 })
 
 async function boot(catalog: unknown, options: Record<string, unknown> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "jev-judge-target-"))
+  const dir = mkdtempSync(join(tmpdir(), "decision-judge-target-"))
   SCRATCH.push(dir)
   const dataDir = join(dir, "opencode")
   mkdirSync(dataDir, { recursive: true })
@@ -45,7 +45,7 @@ async function boot(catalog: unknown, options: Record<string, unknown> = {}) {
     }),
   )
   db.close()
-  pinEnv({ PATH: "", XDG_DATA_HOME: dir, JEV_MODEL: undefined, OPENCODE_BIN: "/bin/false" })
+  pinEnv({ PATH: "", XDG_DATA_HOME: dir, DECISION_MODEL: undefined, OPENCODE_BIN: "/bin/false" })
   const calls: Array<{ url: string; model: string | undefined }> = []
   globalThis.fetch = (async (url: any, init: any) => {
     const target = String(url)
@@ -93,7 +93,7 @@ async function boot(catalog: unknown, options: Record<string, unknown> = {}) {
     experimental: { transform },
   }
   await (plugin as any).setup(ctx)
-  return { decide: registeredTools.find((t) => t?.name === "decide"), calls }
+  return { decide: registeredTools.find((t) => t?.name === "judge"), calls }
 }
 
 test("a Console-prefixed ref keeps the baked route with a bare model id when discovery answers nothing", async () => {

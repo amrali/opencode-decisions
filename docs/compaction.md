@@ -1,6 +1,6 @@
 # Decision-model compaction
 
-On by default: set `"compaction": false` or `"compaction": { "enabled": false }` to stand it down. Replaces OpenCode's lossy summarizer with Jev verdicts per tool call (the approach is ported from [tamaratran/fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction)):
+On by default: set `"compaction": false` or `"compaction": { "enabled": false }` to stand it down. Replaces OpenCode's lossy summarizer with decision-model verdicts per tool call (the approach is ported from [tamaratran/fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction)):
 
 - Each non-pinned tool call gets two questions: does the call still matter, and does its result still need to stay verbatim?
 - Result relevant → keep call and result. Call only → keep the call, truncate the result to its head plus a size note. Neither → drop both together.
@@ -9,11 +9,11 @@ On by default: set `"compaction": false` or `"compaction": { "enabled": false }`
 - In `"mode": "clean"` the decisions are applied to the messages and OpenCode's built-in summarizer then runs over the cleaned history.
 - OpenCode keeps its own recent window (`compaction.keep.tokens`, 15k by default) beside the summary. On OpenCode 2.2.5 the hook is handed the whole transcript before that window is split off, so calls inside it are judged but stay verbatim regardless - those judgments cost tokens without removing context.
 
-Fail-closed: a missing key, a jev failure, a malformed answer, a history that cannot be fitted, or a judgment request estimated over Jev's limit (about 60k tokens, or 250k with `longContext`) leaves compaction entirely to OpenCode's built-in summarizer on the unmodified transcript. Decisions are never half-applied.
+Fail-closed: a missing key, a decision model failure, a malformed answer, a history that cannot be fitted, or a judgment request estimated over the decision model's limit (about 60k tokens, or 250k with `longContext`) leaves compaction entirely to OpenCode's built-in summarizer on the unmodified transcript. Decisions are never half-applied.
 
-Running `/compact` again within a minute of a jev pass yields to the built-in summarizer (the jev summary ends with a reminder). `/jev-compact` (unavailable when disabled) is the explicit jev-only ask: in `replace` mode the pruned summary applies with no summarizer call, in `clean` mode the kept message counts are announced before the summarizer, and "nothing stale", duplicate-pass, and failure cases abort visibly instead of silently rerouting.
+Running `/compact` again within a minute of a decision model pass yields to the built-in summarizer (the decision model summary ends with a reminder). `/decision-compact` (unavailable when disabled) is the explicit decision-only ask: in `replace` mode the pruned summary applies with no summarizer call, in `clean` mode the kept message counts are announced before the summarizer, and "nothing stale", duplicate-pass, and failure cases abort visibly instead of silently rerouting.
 
-Privacy: judging needs to see the conversation, so compaction (on by default) sends the transcript (scrubbed of known secret formats, with tool results replaced by short size notes) to your Jev endpoint unless you opt out. Verdicts are cached; the state text is never persisted.
+Privacy: judging needs to see the conversation, so compaction (on by default) sends the transcript (scrubbed of known secret formats, with tool results replaced by short size notes) to your decision-model endpoint unless you opt out. Verdicts are cached; the state text is never persisted.
 
 ## Options
 
@@ -24,7 +24,7 @@ Privacy: judging needs to see the conversation, so compaction (on by default) se
 | `summary` | `"report"` | Shape of the hook-supplied summary. `"report"` is a five-line counts-only audit note; `"transcript"` replays the kept user/assistant text verbatim (plus per-call verdicts). |
 | `keepThreshold` | `0.5` | Verdict probability at which a call/result survives. |
 | `preserveRecentMessages` | `6` | Newest messages pinned untouched. |
-| `longContext` | `true` | Sends `TypeSafe-Danger-Zone-Long-Context: true` on compaction judgments only, lifting Jev's limits to 262k tokens per request and per question (slower and less accurate; set `false` to keep the default 64k limits). |
+| `longContext` | `true` | Sends `TypeSafe-Danger-Zone-Long-Context: true` on compaction judgments only, lifting the decision model's limits to 262k tokens per request and per question (slower and less accurate; set `false` to keep the default 64k limits). |
 | `maxStateTokens` | `200000` with `longContext`, else `25000` | Judgment-state budget before fitting gives up (and compaction falls back). |
 | `maxRequestTokens` | `200000` with `longContext`, else `30000` | Per-request budget (state + questions); splits into batches. |
 | `maxBatchCalls` | `32` | Tool calls judged per request (two questions each = 64 - the largest count System One deployments document; lower it for stricter deployments). |
@@ -41,6 +41,6 @@ When set, the plugin posts the same compaction request `/compact` uses at sessio
 - `"auto": { "share": 0.5 }` compacts at that fraction of the session model's context window (follows model routing).
 - `"auto": { "tokens": 60000 }` compacts at an absolute token count (wins over `share`).
 
-It is a repeatable trigger, not a one-shot: after a successful pass the estimate drops to the summary and the watcher waits for the conversation to regrow past the target. Attempts are throttled - at most one pass per idle event, none within a minute of a previous pass, 120 s backoff after a real failure. A pass that leaves the transcript over target (nothing stale enough, insufficient reduction, oversized summary) is a normal skip, not a failure: it is logged, the transcript grows before the next attempt, and no error row or toast is written. Tool-call-free transcripts can never be pruned enough by jev and keep reporting a skip instead of compacting. The host still records the aborted request as a failed compaction, because the hook must throw for the built-in summarizer not to run on an idle trigger.
+It is a repeatable trigger, not a one-shot: after a successful pass the estimate drops to the summary and the watcher waits for the conversation to regrow past the target. Attempts are throttled - at most one pass per idle event, none within a minute of a previous pass, 120 s backoff after a real failure. A pass that leaves the transcript over target (nothing stale enough, insufficient reduction, oversized summary) is a normal skip, not a failure: it is logged, the transcript grows before the next attempt, and no error row or toast is written. Tool-call-free transcripts can never be pruned enough by decision model and keep reporting a skip instead of compacting. The host still records the aborted request as a failed compaction, because the hook must throw for the built-in summarizer not to run on an idle trigger.
 
-If jev should be the only compactor, set `"compaction": { "auto": false }` in `opencode.jsonc` - OpenCode's own compaction starts at a percentage of the model window (default `compaction.buffer` of `"15%"`), independent of this plugin.
+If decision model should be the only compactor, set `"compaction": { "auto": false }` in `opencode.jsonc` - OpenCode's own compaction starts at a percentage of the model window (default `compaction.buffer` of `"15%"`), independent of this plugin.

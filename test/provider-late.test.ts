@@ -33,7 +33,7 @@ const LATE_PROVIDER = {
 }
 
 async function boot(registry: () => unknown[]) {
-  const home = mkdtempSync(join(tmpdir(), "jev-provider-late-"))
+  const home = mkdtempSync(join(tmpdir(), "decision-provider-late-"))
   SCRATCH.push(home)
   pinEnv({ PATH: "", XDG_DATA_HOME: home })
   const prevFetch = globalThis.fetch
@@ -95,8 +95,8 @@ async function boot(registry: () => unknown[]) {
     client: {},
   }
   await (plugin as any).setup(ctx)
-  const rpc = registeredRpc.find((r) => r.descriptor?.id === "jev-config")
-  const decide = registeredTools.find((t) => t?.name === "decide")
+  const rpc = registeredRpc.find((r) => r.descriptor?.id === "decision-config")
+  const decide = registeredTools.find((t) => t?.name === "judge")
   return {
     describe: rpc!.methods.describe,
     set: rpc!.methods.set,

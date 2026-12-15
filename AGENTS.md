@@ -56,7 +56,7 @@ them here.
   "using fallback" warning toast can be silenced with `fallbackNotify: false`,
   while chain-exhausted errors still surface. The warning rides the
   `warning` event only (no row fallback on hosts without the event
-  surface); `/jev-status` names the serving model so a silenced warning
+  surface); `/decision-status` names the serving model so a silenced warning
   keeps one signal. Status errors surface the
   endpoint's own diagnostic (401 credential rejection, 402 funds, 403
   free-tier/pairing gate); new auth/HTTP code must preserve these readings.
@@ -80,7 +80,7 @@ them here.
 - Context writes scale with **anomalies and explicit agent actions**, never
   with tool calls: a passing screen writes nothing to the transcript (no
   row, no inline prefix) in every `screen.tools` / `annotation` combination.
-  UI-only signals ride the `jev-config` RPC events instead: `screen` for
+  UI-only signals ride the `decision-config` RPC events instead: `screen` for
   verdicts, `error` event-first for failed judged calls, `config` for the
   buffered init fault, `warning` for a degraded source (the Go monthly-limit
   source) and the fallback notice, `scrub` for counts-only redaction hits, and
@@ -101,7 +101,7 @@ them here.
   the TUI event panel down on a pin update.
 - Secret redaction is deterministic regex — never a model call — and runs on
   every outbound state (screening, tool inputs, prompts, compaction).
-- `jev_judge_many` sends one request per item and aggregates in code; never
+- `decision_judge_many` sends one request per item and aggregates in code; never
   batch several states into one giant request.
 - Tool descriptions ride every request: budget each at ~300 tokens; expansion
   belongs in the plugin docs (README/docs/) or skills, not the schema.
@@ -172,7 +172,7 @@ them here.
   `opencode`; the credential loader tries `OPENCODE_BIN` → `opencode` →
   `opencode2` in that order. Keep that fallback list intact.
 - On OpenCode 2.2.0+ judged calls go through `ctx.experimental.generate.decisions`
-  (host credentials and all decision protocols), and `/jev-models` lists the
+  (host credentials and all decision protocols), and `/decision-models` lists the
   host's decision-model registry via `model.list({ types: ["decision"] })`.
   The handler awaits plugin readiness, so never call it from `setup`; a
   host-served ref is verified on the first judged call, not from a setup-time
@@ -190,7 +190,7 @@ them here.
   resolves through the live OpenCode provider registry (`provider.list` →
   `settings.baseURL` + `/systemone` suffix), and bare ids use the Console
   System One route. Decision models are the registry models typed `decision`,
-  including custom providers; `/jev-models` offers only providers the host's
+  including custom providers; `/decision-models` offers only providers the host's
   `enabled_providers` / `provider.use` policy still serves in the
   location-scoped provider registry; a decidable model catalog (all model
   types) can only narrow that set (bare refs count as `opencode`),
@@ -203,8 +203,8 @@ them here.
   ids), then the legacy auth.json entry. No env keys are read; host
   credential.updated/credential.switched events clear the cached store entry. The init ping
   (one noul question) verifies the model; faults fail every judged call
-  closed via the cachedJudge gate and surface `[jev-config-error]`
-  (once per config change) / `[jev-error]` (per failed call; the same
+  closed via the cachedJudge gate and surface `[decision-config-error]`
+  (once per config change) / `[decision-error]` (per failed call; the same
   title per session repeats at most once per 60 s window - a surfaced
   row wakes a turn, so an outage must not re-trigger itself)
   toast rows. Don't invent service-specific endpoints beyond the

@@ -1,6 +1,6 @@
-// Pure decision helpers for the jev plugin's newer features.
+// Pure decision helpers for the plugin's newer features.
 //
-// Everything here is importable from tests without a plugin host or a Jev
+// Everything here is importable from tests without a plugin host or a Decision
 // endpoint: only node builtins and the fuzzysort dep, no side effects, no
 // @opencode/plugin import.
 // src/index.ts wires these into hooks, tools and commands; src/find.ts builds
@@ -87,7 +87,7 @@ export function idleCompactionDue(
  * the built-in summarizer from running on an idle trigger, but a skip is not a
  * failure: neither the hook nor the watcher may surface it, and the watcher
  * must retry on growth rather than on the failure backoff. */
-const IDLE_SKIP_MARK = "jevIdleCompactionSkip"
+const IDLE_SKIP_MARK = "decisionIdleCompactionSkip"
 
 export function idleCompactionSkip(message: string): Error {
   const err = new Error(message)
@@ -277,13 +277,13 @@ export function toHostDecisionQuestions(questions: readonly QuestionLike[]): any
       if (criteria === undefined) return { type: "predicate", name: q.id, instructions: q.instructions }
       // OpenCode 2.2.6+ accepts optional true/false criteria on predicates.
       if (Array.isArray(criteria) || Object.keys(criteria).some((key) => key !== "true" && key !== "false")) {
-        throw new Error(`jev: predicate question "${q.id}" only accepts true/false criteria on the host decision API`)
+        throw new Error(`decision: predicate question "${q.id}" only accepts true/false criteria on the host decision API`)
       }
       const mapped: Record<string, string> = {}
       for (const key of ["true", "false"] as const) {
         const value = (criteria as Record<string, unknown>)[key]
         if (typeof value === "string") mapped[key] = value
-        else if (value !== undefined) throw new Error(`jev: ${key} criterion on "${q.id}" must be a string`)
+        else if (value !== undefined) throw new Error(`decision: ${key} criterion on "${q.id}" must be a string`)
       }
       return {
         type: "predicate",
@@ -295,7 +295,7 @@ export function toHostDecisionQuestions(questions: readonly QuestionLike[]): any
     if (q.type === "choice") {
       const criteria = q.criteria
       if (!criteria || Array.isArray(criteria) || Object.keys(criteria).length === 0) {
-        throw new Error(`jev: choice question "${q.id}" needs a non-empty criteria map`)
+        throw new Error(`decision: choice question "${q.id}" needs a non-empty criteria map`)
       }
       return {
         type: "choice",
@@ -307,7 +307,7 @@ export function toHostDecisionQuestions(questions: readonly QuestionLike[]): any
     if (q.type === "score") {
       const criteria = q.criteria
       if (!Array.isArray(criteria) || criteria.length === 0 || criteria.some((s) => typeof s !== "string")) {
-        throw new Error(`jev: score question "${q.id}" needs an ordered criteria list of labels`)
+        throw new Error(`decision: score question "${q.id}" needs an ordered criteria list of labels`)
       }
       return {
         type: "score",
@@ -316,34 +316,34 @@ export function toHostDecisionQuestions(questions: readonly QuestionLike[]): any
         levels: criteria.map((label) => ({ label })),
       }
     }
-    throw new Error(`jev: unsupported question type "${q.type}" for the host decision API`)
+    throw new Error(`decision: unsupported question type "${q.type}" for the host decision API`)
   })
 }
 
-/** Translate the host's ordered answers back to the name-keyed JevReply map.
+/** Translate the host's ordered answers back to the name-keyed DecisionReply map.
  * Refusals and unknown answer types are failures, never probabilities. */
 export function fromHostDecisionAnswers(answers: unknown): Record<string, any> {
-  if (!Array.isArray(answers)) throw new Error("jev: malformed response (no answers)")
+  if (!Array.isArray(answers)) throw new Error("decision: malformed response (no answers)")
   const out: Record<string, any> = {}
   for (const answer of answers) {
-    if (!answer || typeof answer !== "object") throw new Error("jev: malformed response (answer entry)")
+    if (!answer || typeof answer !== "object") throw new Error("decision: malformed response (answer entry)")
     const item = answer as Record<string, any>
-    if (typeof item.name !== "string" || item.name === "") throw new Error("jev: malformed response (answer name)")
-    if (Object.hasOwn(out, item.name)) throw new Error(`jev: duplicate answer for "${item.name}"`)
+    if (typeof item.name !== "string" || item.name === "") throw new Error("decision: malformed response (answer name)")
+    if (Object.hasOwn(out, item.name)) throw new Error(`decision: duplicate answer for "${item.name}"`)
     if (item.type === "error") {
       throw new Error(
-        `jev: host answer error: ${String(item.reason ?? "decision error")} - ${String(item.message ?? "the host refused this question")}`,
+        `decision: host answer error: ${String(item.reason ?? "decision error")} - ${String(item.message ?? "the host refused this question")}`,
       )
     }
     if (item.type === "predicate") {
       if (typeof item.probability !== "number" || !Number.isFinite(item.probability)) {
-        throw new Error(`jev: malformed probability for "${item.name}"`)
+        throw new Error(`decision: malformed probability for "${item.name}"`)
       }
       out[item.name] = { type: "noul", noul: item.probability }
       continue
     }
     if (item.type === "choice") {
-      if (typeof item.choice === "undefined") throw new Error(`jev: malformed choice for "${item.name}"`)
+      if (typeof item.choice === "undefined") throw new Error(`decision: malformed choice for "${item.name}"`)
       const probabilities: Record<string, number> = {}
       for (const entry of Array.isArray(item.probabilities ?? []) ? item.probabilities : []) {
         if (entry && typeof entry.value === "string" && typeof entry.probability === "number") {
@@ -360,7 +360,7 @@ export function fromHostDecisionAnswers(answers: unknown): Record<string, any> {
     }
     if (item.type === "score") {
       if (typeof item.score !== "number" || !Number.isFinite(item.score)) {
-        throw new Error(`jev: malformed score for "${item.name}"`)
+        throw new Error(`decision: malformed score for "${item.name}"`)
       }
       out[item.name] = {
         type: "score",
@@ -379,7 +379,7 @@ export function fromHostDecisionAnswers(answers: unknown): Record<string, any> {
       }
       continue
     }
-    throw new Error(`jev: unsupported answer type "${String(item.type)}" from the host decision API`)
+    throw new Error(`decision: unsupported answer type "${String(item.type)}" from the host decision API`)
   }
   return out
 }
@@ -438,7 +438,7 @@ export const EFFORT_CRITERIA: Record<string, string> = {
 const levelCriteria = (level: string): string => EFFORT_CRITERIA[level] ?? level
 
 // ---------------------------------------------------------------------------
-// Model routing: jev picks (model, effort level) per prompt - one decision
+// Model routing: decision picks (model, effort level) per prompt - one decision
 // over one option list per turn; the caller applies switches and pins.
 // ---------------------------------------------------------------------------
 
@@ -718,7 +718,7 @@ function removedSourceWarnings(key: string, raw: unknown): string[] {
 /** Parses the `routes` option into routing entries. Accepts the record shape,
  * the legacy flat entry (treated as `default`), a global boolean, and the
  * deprecated `auto` key as an alias for `routes`. Built-ins are always present
- * (disabled entries included, so `/jev-status` can print them) and come first;
+ * (disabled entries included, so `/decision-status` can print them) and come first;
  * custom entries keep declaration order. Never throws. */
 export function parseRouteEntries(raw: unknown, legacy: RouteAliases = {}): ParsedRouteEntries {
   const warnings: string[] = []
@@ -2358,7 +2358,7 @@ export function poolCut(
   return poolSlots(window, cfg, strengthScores(window, options.benchmarks))
 }
 
-/** One window ranking per source axis, for `/jev-status`'s expandable
+/** One window ranking per source axis, for `/decision-status`'s expandable
  * pool-ranking section. The comparators are the cuts' own
  * (`cheapestModels`, `strongestModels`, leaderboard order), so every list
  * agrees with the picks on ties:
@@ -2460,7 +2460,7 @@ export interface PinRecord {
   from: any
   /** The pseudo-entry this routing pin belongs to. `from` is the model the
    * pick replaced and can be a real model (pre-judge emergency move), so the
-   * next prompt and /jev-status read the entry here first. */
+   * next prompt and /decision-status read the entry here first. */
   entry?: { providerID: string; modelID: string }
 }
 
@@ -2567,7 +2567,7 @@ export function emergencyRealModel(
 // means no own switch exists yet, so the newest switch (if any) is foreign.
 //   "go"    - judge this prompt normally
 //   "rearm" - the user came back to the base model; auto re-enables
-//   "stand" - a manual pick is active; no jev call, no switching
+//   "stand" - a manual pick is active; no decision call, no switching
 export function routeDecision(
   last: { to: any; from: any } | undefined | null,
   pin: PinRecord | undefined | null,
@@ -2794,7 +2794,7 @@ export const ROUTE_REVIEW_MODEL_INSTRUCTIONS =
   "Pick which model should run a REVIEW turn: the assistant is inspecting code, a change, or a result for defects. Prioritize correctness, thoroughness, and the ability to spot subtle problems. Prefer the stronger candidate when the review is non-trivial; do not downgrade merely because the prompt is short."
 
 // ---------------------------------------------------------------------------
-// Router: one jev round-trip per prompt -> a structured outcome the caller
+// Router: one decision round-trip per prompt -> a structured outcome the caller
 // applies (switchModel, pin records, logs). Raising the outcome instead of
 // performing I/O keeps the whole lattice testable without a plugin host.
 // ---------------------------------------------------------------------------
@@ -3166,9 +3166,9 @@ export interface RouteOutcome {
   mode: "off" | "stand" | "rearm" | "effort" | "model" | "pair"
   logs: string[]
   errors: string[]
-  /** Raw jev API-call failure texts behind this outcome - judge throws and
+  /** Raw decision API-call failure texts behind this outcome - judge throws and
    * malformed reply bodies. The host surfaces each one (an error toast per
-   * failed call; see index.ts surfaceJev), while the errors array stays the
+   * failed call; see index.ts surfaceDecision), while the errors array stays the
    * operator-facing console line with the route's own context appended. */
   apiFaults?: string[]
   /** Present when the mode is "stand": the label the user picked (dedupe key). */
@@ -3191,7 +3191,7 @@ const routeStateText = (lead: string, scrub: (t: string) => string, input: Route
 export async function routeTurn(config: RouteConfig, input: RouteInput): Promise<RouteOutcome> {
   const logs: string[] = []
   const errors: string[] = []
-  /** Carries raw jev API-call failures into every returned outcome: the
+  /** Carries raw decision API-call failures into every returned outcome: the
    * host surfaces each one individually. */
   const faults: string[] = []
   const scrub = input.scrub ?? ((t: string) => t)
@@ -3225,14 +3225,14 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     const last = input.lastSwitch
     if (last && !pinMatches(last, input.pin)) {
       if ((last.to?.variant ?? "default") === "default") {
-        logs.push("[jev] effort: back to default - auto re-enabled")
+        logs.push("[decision] effort: back to default - auto re-enabled")
         return { mode: "rearm", logs, errors, rearm: true }
       }
       const picked = String(last.to?.variant ?? "?")
       return {
         mode: "stand",
         pickedLabel: picked,
-        logs: [`[jev] effort: manual pick ${picked} - auto stood down until Default`],
+        logs: [`[decision] effort: manual pick ${picked} - auto stood down until Default`],
         errors,
       }
     }
@@ -3241,7 +3241,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       if (only === current) return { mode: "effort", logs, errors }
       return {
         mode: "effort",
-        logs: [`[jev] effort: ${current} → ${only} (single allowed level)`],
+        logs: [`[decision] effort: ${current} → ${only} (single allowed level)`],
         errors,
         switchTo: { providerID: currentRef.providerID, modelID: currentRef.id, variant: only },
         recordPin: {
@@ -3267,24 +3267,24 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       reply = await input.judge([question], state, AbortSignal.timeout(8_000))
     } catch (err: any) {
       faults.push(String(err?.message ?? err))
-      errors.push(`[jev] effort: judge failed (${String(err?.message ?? err)}) - keeping ${currentRef.variant}`)
+      errors.push(`[decision] effort: judge failed (${String(err?.message ?? err)}) - keeping ${currentRef.variant}`)
       return { mode: "effort", logs, errors, ...(faults.length > 0 ? { apiFaults: [...faults] } : {}) }
     }
     const answer: any = reply?.answers?.effort
     const choice = typeof answer?.choice === "string" ? answer.choice.trim().toLowerCase() : ""
     if (!levels.includes(choice)) {
-      logs.push(`[jev] effort: uninterpretable answer (${String(answer?.choice)}) - keeping ${current}`)
+      logs.push(`[decision] effort: uninterpretable answer (${String(answer?.choice)}) - keeping ${current}`)
       return { mode: "effort", logs, errors }
     }
     if (choice === current) return { mode: "effort", logs, errors }
     if (typeof answer?.confidence === "number" && answer.confidence < config.effortMinConfidence) {
-      logs.push(`[jev] effort: ${choice} uncertain (${fmtOf(answer.confidence)}) - keeping ${current}`)
+      logs.push(`[decision] effort: ${choice} uncertain (${fmtOf(answer.confidence)}) - keeping ${current}`)
       return { mode: "effort", logs, errors }
     }
     return {
       mode: "effort",
       logs: [
-        `[jev] effort: ${current} → ${choice} (jev pick, confidence ${fmtOf(answer.confidence)})`,
+        `[decision] effort: ${current} → ${choice} (decision pick, confidence ${fmtOf(answer.confidence)})`,
       ],
       errors,
       switchTo: { providerID: currentRef.providerID, modelID: currentRef.id, variant: choice },
@@ -3339,14 +3339,14 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     // which re-arms auto and continues judging this prompt normally. The
     // adapter prints the re-arm notice once per stood-down pick.
     if (modelKeyOfRef(last.to) === baseKey) {
-      logs.push(`[jev] route: back at ${baseKey} - auto re-enabled`)
+      logs.push(`[decision] route: back at ${baseKey} - auto re-enabled`)
       rearmed = true
     } else {
       const picked = labelOfRef(last.to)
       return {
         mode: "stand",
         pickedLabel: picked,
-        logs: [`[jev] route: manual pick ${picked} - auto stood down until back at ${baseKey}`],
+        logs: [`[decision] route: manual pick ${picked} - auto stood down until back at ${baseKey}`],
         errors,
       }
     }
@@ -3388,7 +3388,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       !autoMode,
     )
     options = built.options
-    if (options.length === 0) return failToBase("[jev] route: no options could be built")
+    if (options.length === 0) return failToBase("[decision] route: no options could be built")
     lead = review
       ? "A user message in an OpenCode coding session is quoted below. The session is on the review routing entry; decide which model should run the assistant's review turn and how much reasoning effort it should use. The available model+level pairs are listed in the question."
       : "A user message in an OpenCode coding session is quoted below. Decide which model should run the assistant's turn and how much reasoning effort it should use; the available model+level pairs are listed in the question."
@@ -3425,15 +3425,15 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     reply = await input.judge([question], facts ? `${state}\n\n${facts}` : state, AbortSignal.timeout(8_000))
   } catch (err: any) {
     faults.push(String(err?.message ?? err))
-    return failToBase(`[jev] route: judge failed (${String(err?.message ?? err)})`)
+    return failToBase(`[decision] route: judge failed (${String(err?.message ?? err)})`)
   }
   if (!reply?.answers || typeof reply.answers !== "object") {
-    faults.push("[jev] route: malformed response (no answers)")
-    return failToBase("[jev] route: malformed response (no answers)")
+    faults.push("[decision] route: malformed response (no answers)")
+    return failToBase("[decision] route: malformed response (no answers)")
   }
 
   const resolved = resolveRouteAnswer(reply.answers.route, options)
-  if ("error" in resolved) return failToBase(`[jev] route: ${resolved.error}`)
+  if ("error" in resolved) return failToBase(`[decision] route: ${resolved.error}`)
 
   const answer: any = reply.answers.route
   const targetKey = modelKeyOfRef(toRef(resolved.target))
@@ -3450,7 +3450,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     }
     if (applyVariant && applyVariant !== currentRef.variant) {
       logs.push(
-        `[jev] route: ${labelOfRef(toRef(resolved.target))} held - ${labelOfRef(currentRef)} prompt cache still live; effort ${currentRef.variant} → ${applyVariant}`,
+        `[decision] route: ${labelOfRef(toRef(resolved.target))} held - ${labelOfRef(currentRef)} prompt cache still live; effort ${currentRef.variant} → ${applyVariant}`,
       )
       return finalize({
         switchTo: { providerID: currentRef.providerID, modelID: currentRef.id, variant: applyVariant },
@@ -3461,19 +3461,19 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       })
     }
     logs.push(
-      `[jev] route: ${labelOfRef(toRef(resolved.target))} held - ${labelOfRef(currentRef)} prompt cache still live`,
+      `[decision] route: ${labelOfRef(toRef(resolved.target))} held - ${labelOfRef(currentRef)} prompt cache still live`,
     )
     return finalize({})
   }
   if (typeof answer.confidence === "number" && answer.confidence < config.modelMinConfidence) {
-    logs.push(`[jev] route: ${resolved.target ? labelOfRef(toRef(resolved.target)) : "?"} uncertain (${fmtOf(answer.confidence)}) - keeping ${labelOfRef(currentRef)}`)
+    logs.push(`[decision] route: ${resolved.target ? labelOfRef(toRef(resolved.target)) : "?"} uncertain (${fmtOf(answer.confidence)}) - keeping ${labelOfRef(currentRef)}`)
     return finalize({})
   }
 
   if (targetKey === currentKey && targetVariant === currentRef.variant) {
     return finalize({}) // kept as-is, nothing to record
   }
-  logs.push(`[jev] route: ${labelOfRef(currentRef)} → ${labelOfRef(toRef(resolved.target))} (jev pick, confidence ${fmtOf(answer.confidence)})`)
+  logs.push(`[decision] route: ${labelOfRef(currentRef)} → ${labelOfRef(toRef(resolved.target))} (decision pick, confidence ${fmtOf(answer.confidence)})`)
   return finalize({
     switchTo: resolved.target,
     recordPin: { to: toRef(resolved.target), from: pinFromRef },
@@ -3608,7 +3608,7 @@ export async function resolveProviderBaseURL(ctx: unknown, id: string): Promise<
         const message = String((err as Error)?.message ?? err)
         if (!/not found|schema|expected/i.test(message)) {
           console.log(
-            `[jev] provider: registry get for ${JSON.stringify(id)} failed (${message})`,
+            `[decision] provider: registry get for ${JSON.stringify(id)} failed (${message})`,
           )
         }
       }
@@ -3621,17 +3621,17 @@ export async function resolveProviderBaseURL(ctx: unknown, id: string): Promise<
         const baseURL = providerInfoBaseURL(hit)
         if (baseURL !== undefined) return baseURL
         console.log(
-          `[jev] provider: ${JSON.stringify(id)} registry entry has no settings.baseURL - check the provider config`,
+          `[decision] provider: ${JSON.stringify(id)} registry entry has no settings.baseURL - check the provider config`,
         )
       } else {
         console.log(
-          `[jev] provider: ${JSON.stringify(id)} is not registered in the OpenCode provider registry yet`,
+          `[decision] provider: ${JSON.stringify(id)} is not registered in the OpenCode provider registry yet`,
         )
       }
     }
   } catch (err) {
     console.log(
-      `[jev] provider: registry lookup for ${JSON.stringify(id)} failed (${String((err as Error)?.message ?? err)})`,
+      `[decision] provider: registry lookup for ${JSON.stringify(id)} failed (${String((err as Error)?.message ?? err)})`,
     )
   }
   return undefined
@@ -3649,10 +3649,10 @@ const fmtOf = (v: unknown): string => (typeof v === "number" ? v.toFixed(2) : "?
 // Done-check: transcript tail building, change detection and thresholds
 // ---------------------------------------------------------------------------
 
-// Plugin-posted notices ([jev-...] synthetic rows) are excluded from both the
+// Plugin-posted notices ([decision-...] synthetic rows) are excluded from both the
 // judged transcript and the change hash, so one own notice can never re-trigger.
 export function isOwnNoticeRow(text: string): boolean {
-  return typeof text === "string" && text.startsWith("[jev-")
+  return typeof text === "string" && text.startsWith("[decision-")
 }
 
 // Loop detection: a run of >= loopMinRun identical consecutive non-empty rows
@@ -3874,7 +3874,7 @@ export type ScreenTools = string[] | "all"
 
 /** Default screened set: the two tools that ingest untrusted external
  * content. Local tool results (read, bash, grep) stay opt-in via
- * `screen.tools` - screening every result adds a jev round-trip and sends
+ * `screen.tools` - screening every result adds a decision round-trip and sends
  * workspace content to the endpoint. */
 export const DEFAULT_SCREEN_TOOLS: string[] = ["webfetch", "websearch"]
 
@@ -3887,17 +3887,17 @@ export function parseScreenTools(raw: unknown): ScreenTools {
 }
 
 // Tools this plugin itself registers - their outputs are verdicts that are
-// already judged (or are jev_find's own screened states); screening them
+// already judged (or are decision_find's own screened states); screening them
 // again adds cost for no signal.
 export const SELF_SCREENED_TOOLS: Record<string, true> = {
-  jev_find: true,
-  "jev/screen": true,
+  decision_find: true,
+  "decision/screen": true,
   // Hosts prefix namespaced tools as either spelling; cover both.
-  jev_decide: true,
-  jev_judge_many: true,
-  jev_screen: true,
-  "jev/decide": true,
-  "jev/judge_many": true,
+  decision_judge: true,
+  decision_judge_many: true,
+  decision_screen: true,
+  "decision/judge": true,
+  "decision/judge_many": true,
   // The escalation tool's output is guidance text, not fetched content.
   request_approval: true,
 }
@@ -3942,8 +3942,8 @@ export function screenNeedsAttention(verdict: "pass" | "flagged" | "unsafe"): bo
   return verdict !== "pass"
 }
 
-// Verdict bands for jev screening (auto screening, the /jev-screen command
-// and the jev_screen tool all share them): unsafe = do not rely on the
+// Verdict bands for decision screening (auto screening, the /decision-screen command
+// and the decision_screen tool all share them): unsafe = do not rely on the
 // content at all, flagged = proceed with caution, pass = no concern.
 export function screenVerdict(junk: unknown, injection: unknown): "pass" | "flagged" | "unsafe" {
   const high = (typeof injection === "number" && injection >= 0.7) || (typeof junk === "number" && junk >= 0.85)
@@ -3972,7 +3972,7 @@ export function keywordsOf(query: string): string[] {
 }
 
 // Plain relational scorer over the file path: basename hits weigh 3x
-// directory hits. This is step 1 of the cascade - jev never sees it, it only
+// directory hits. This is step 1 of the cascade - decision never sees it, it only
 // narrows which paths get judged.
 export function scorePath(relPath: string, keywords: string[]): number {
   if (keywords.length === 0) return 0
@@ -4129,8 +4129,8 @@ export function fmtFindReport(input: {
   fallback?: boolean
 }): string {
   const head =
-    `jev_find(${input.query.slice(0, 120)}) → ${input.scanned} files scanned, ${input.nameJudged} paths judged, ${input.windowsJudged} excerpts judged` +
-    (input.fallback ? " (jev unavailable - lexical order only)" : "")
+    `decision_find(${input.query.slice(0, 120)}) → ${input.scanned} files scanned, ${input.nameJudged} paths judged, ${input.windowsJudged} excerpts judged` +
+    (input.fallback ? " (decision unavailable - lexical order only)" : "")
       + `.${input.nameErrors || input.windowErrors ? ` (${input.nameErrors} path and ${input.windowErrors} excerpt judgments errored)` : ""}`
   if (input.hits.length === 0) return `${head}\nNo relevant hits.`
   const body = input.hits
@@ -4143,23 +4143,23 @@ export function fmtFindReport(input: {
 }
 
 // ---------------------------------------------------------------------------
-// Jev invocations: user-relevant failure classification
+// Decision invocations: user-relevant failure classification
 // ---------------------------------------------------------------------------
 
 /** Synthetic notice marker the TUI plugin converts into an error toast. */
-export const JEVS_ERROR_MARK = "[jev-error] "
+export const DECISIONS_ERROR_MARK = "[decision-error] "
 
 /** One row per persistent configuration problem (deployment/model), posted by
  * the init deployment check when the fault fingerprint changes. The TUI half
  * renders it as its own toast layer - once per config change, unlike the
- * per-session `[jev-error]` rows the individual call sites surface. */
-export const JEV_CONFIG_ERROR_MARK = "[jev-config-error] "
+ * per-session `[decision-error]` rows the individual call sites surface. */
+export const DECISION_CONFIG_ERROR_MARK = "[decision-config-error] "
 
 // Plain screening-notice rows, posted by the auto screen hook for anomalies
-// and withheld content (and by the /jev-screen command). Hosts with the RPC
+// and withheld content (and by the /decision-screen command). Hosts with the RPC
 // event surface use that instead; this is the fallback the TUI half parses
 // into the verdict panel and flagged/unsafe toasts.
-export const SCREEN_NOTICE_MARK = "[jev-screen]"
+export const SCREEN_NOTICE_MARK = "[decision-screen]"
 
 export type ScreenVerdict = "pass" | "flagged" | "unsafe" | "error"
 
@@ -4179,10 +4179,10 @@ export interface ScreenVerdictItem {
 
 /**
  * Parses the screening notice row formats into a verdict item:
- * - `jev-screen: junk=0.2x injection=0.3x pass - shell` (auto notice row)
- * - `⚠ <url> flagged (jev-screen: ...) - result annotated...` (inline flagged)
+ * - `decision-screen: junk=0.2x injection=0.3x pass - shell` (auto notice row)
+ * - `⚠ <url> flagged (decision-screen: ...) - result annotated...` (inline flagged)
  * - `✗ <url>: content withheld (fail-closed) - <tag>` (redact withheld)
- * - `<url>: junk=… injection=… → <verdict text>` (/jev-screen command row)
+ * - `<url>: junk=… injection=… → <verdict text>` (/decision-screen command row)
  * Returns undefined for anything else (failures, unrelated rows).
  */
 export function parseScreenNotice(text: string): ScreenVerdictItem | undefined {
@@ -4219,7 +4219,7 @@ export function parseScreenNotice(text: string): ScreenVerdictItem | undefined {
     }
   }
 
-  // /jev-screen command row: `<url>: junk=… injection=… → <verdict>`
+  // /decision-screen command row: `<url>: junk=… injection=… → <verdict>`
   const command = body.match(/^(.*?):\s*(.*?)\s*→\s*(.+)$/)
   if (command) {
     const commandBody = command[2] ?? ""
@@ -4327,7 +4327,7 @@ export function screenEventItemOf(data: unknown): ScreenVerdictItem | undefined 
   }
 }
 
-export interface JevUserError {
+export interface DecisionUserError {
   /** The part of the message that matters to the user, without internal detail. */
   title: string
 }
@@ -4339,58 +4339,58 @@ export interface JevUserError {
  * replace-the-key remedy (`opencode auth login` cannot renew an API key) -,
  * 402 funds, 403 endpoint gate (free tier only inside OpenCode), 422
  * malformed request from the endpoint. Unmatched messages return undefined
- * - the caller falls back to the sanitized raw text, since every failed jev
+ * - the caller falls back to the sanitized raw text, since every failed decision
  * call surfaces (the caller-side gate is gone; this only polishes known
  * classes).
  */
-export function jevUserError(message: unknown): JevUserError | undefined {
+export function decisionUserError(message: unknown): DecisionUserError | undefined {
   const text = typeof message === "string" ? message : String(message ?? "")
   if (/only be used from within OpenCode/i.test(text)) {
-    return { title: "jev: free tier only works inside the OpenCode app" }
+    return { title: "decision: free tier only works inside the OpenCode app" }
   }
-  if (/insufficient/i.test(text) || /jev: 402\b/i.test(text)) {
-    return { title: "jev: decision-model deployment has no funds (402) - top up with the provider" }
+  if (/insufficient/i.test(text) || /decision: 402\b/i.test(text)) {
+    return { title: "decision: decision-model deployment has no funds (402) - top up with the provider" }
   }
   if (/no credential/i.test(text)) {
     return {
       title:
-        "jev: no credential - set the provider's apiKey in the opencode config or run `opencode auth login` to sign in",
+        "decision: no credential - set the provider's apiKey in the opencode config or run `opencode auth login` to sign in",
     }
   }
   // The legacy auth.json key shadowing the live Console session (marker
   // text rides the 401 message from the judge, judge-side) - checked before
   // the generic expired-key class so the remedy names the actual fix.
-  if (/jev: 401\b/.test(text) && /legacy auth\.json store entry/.test(text)) {
+  if (/decision: 401\b/.test(text) && /legacy auth\.json store entry/.test(text)) {
     return {
       title:
-        "jev: the stored auth.json key expired (401) - delete the stale opencode/opencode-go entries in ~/.local/share/opencode/auth.json so the live Console session serves jev",
+        "decision: the stored auth.json key expired (401) - delete the stale opencode/opencode-go entries in ~/.local/share/opencode/auth.json so the live Console session serves decision",
     }
   }
-  if (/jev: 401\b/.test(text) && /api key has expired|key has expired|will not renew/i.test(text)) {
+  if (/decision: 401\b/.test(text) && /api key has expired|key has expired|will not renew/i.test(text)) {
     return {
       title:
-        "jev: the Console API key expired (401) - create a new one in the OpenCode Console and replace it in your store (`opencode auth login` will not renew API keys)",
+        "decision: the Console API key expired (401) - create a new one in the OpenCode Console and replace it in your store (`opencode auth login` will not renew API keys)",
     }
   }
-  if (/jev: 401\b/i.test(text)) {
-    return { title: "jev: credential rejected (401) - expired session? run `opencode auth login` again" }
+  if (/decision: 401\b/i.test(text)) {
+    return { title: "decision: credential rejected (401) - expired session? run `opencode auth login` again" }
   }
-  if (/jev: 403\b|endpoint refused/i.test(text)) {
-    return { title: "jev: endpoint refused the request (403) - wrong deployment or account gate" }
+  if (/decision: 403\b|endpoint refused/i.test(text)) {
+    return { title: "decision: endpoint refused the request (403) - wrong deployment or account gate" }
   }
-  if (/jev: 422\b/i.test(text)) {
-    return { title: "jev: endpoint rejected the request (422)" }
+  if (/decision: 422\b/i.test(text)) {
+    return { title: "decision: endpoint rejected the request (422)" }
   }
-  if (/jev: model .+ not available at/i.test(text) || (/jev: (?:upstream )?400\b/i.test(text) && /model/i.test(text))) {
-    return { title: "jev: judgment model not available at this deployment" }
+  if (/decision: model .+ not available at/i.test(text) || (/decision: (?:upstream )?400\b/i.test(text) && /model/i.test(text))) {
+    return { title: "decision: judgment model not available at this deployment" }
   }
   if (/free tier/i.test(text)) {
-    return { title: "jev: free tier unavailable - sign in to the OpenCode Console for the free tier" }
+    return { title: "decision: free tier unavailable - sign in to the OpenCode Console for the free tier" }
   }
   return undefined
 }
 
-/** The toast text for one failed jev call. Known actionable classes get
+/** The toast text for one failed decision call. Known actionable classes get
  * their stable remedy title; anything else (transport noise, 5xx, opaque
  * diagnostics) surfaces the raw failure message, flattened to a one-liner -
  * every failure now toasts, so unknown classes must stay readable instead
@@ -4399,7 +4399,7 @@ export function jevUserError(message: unknown): JevUserError | undefined {
 export const SURFACE_TITLE_MAX = 240
 
 export function surfaceTitle(message: unknown): string {
-  const known = jevUserError(message)?.title
+  const known = decisionUserError(message)?.title
   if (known) return known
   return elideMiddle(
     String(message ?? "").replace(/\s+/g, " ").trim(),
@@ -4452,7 +4452,7 @@ export function footerAutoLabel(
 }
 
 // ---------------------------------------------------------------------------
-// /jev-models: per-session decision model picks
+// /decision-models: per-session decision model picks
 //
 // The picker's candidate list is discovered from the models.dev decision
 // catalog (no System One deployment exposes a listing route; the catalog's
@@ -4474,7 +4474,7 @@ export const PICKER_DEFAULT_MODELS = [
   "opencode-go/jev-1.14",
 ]
 
-/** Candidate ids for the /jev-models picker: a "models" plugin option replaces
+/** Candidate ids for the /decision-models picker: a "models" plugin option replaces
  * the discovery list with operator-chosen ids (custom deployments); strings
  * are trimmed and deduped in order, and an invalid or empty option keeps the
  * fallback list (the deployment provider's decision-catalog slice, or the
@@ -4494,10 +4494,10 @@ export function normalizePickerModels(
   return out.length > 0 ? out : [...fallback]
 }
 
-/** Precedence for one judged call: a session pin (a /jev-models pick) wins
- * over the resolved chain model (the plugin options' "model", then JEV_MODEL,
+/** Precedence for one judged call: a session pin (a /decision-models pick) wins
+ * over the resolved chain model (the plugin options' "model", then DECISION_MODEL,
  * then the baked default). Empty or absent pins resolve to the chain. */
-export function effectiveJevModel(pin: unknown, chainModel: string): string {
+export function effectiveDecisionModel(pin: unknown, chainModel: string): string {
   if (typeof pin === "string" && pin.trim() !== "") return pin.trim()
   return chainModel
 }
@@ -4671,7 +4671,7 @@ export async function runModelChain<T>(
   models: readonly string[],
   options: ModelChainOptions<T>,
 ): Promise<{ value: T; model: string }> {
-  if (models.length === 0) throw new Error("jev: no judgment model configured")
+  if (models.length === 0) throw new Error("decision: no judgment model configured")
   const retryable = options.retryable ?? (() => false)
   let primaryFault: Error | undefined
   const failures: Error[] = []
@@ -4697,24 +4697,24 @@ export async function runModelChain<T>(
       options.fallback?.(model, next, error)
     }
   }
-  throw options.priorPrimaryFault ?? primaryFault ?? failures[0] ?? new Error(`jev: no judgment model available (${models.join(", ")})`)
+  throw options.priorPrimaryFault ?? primaryFault ?? failures[0] ?? new Error(`decision: no judgment model available (${models.join(", ")})`)
 }
 
 /** Short display form for the footer marker and toasts: strips the redundant
- * "jev-" prefix (jev-1.13-free shows as "(jev:1.13-free)") and, for prefixed
+ * "jev-" prefix (jev-1.13-free shows as "(decision:1.13-free)") and, for prefixed
  * refs, the provider segment ahead of it (opencode/jev-1.13-free shows the
  * same). Custom ids stay verbatim. Empty input yields "" so a marker slot can
  * skip rendering. */
-export function jevModelTag(model: unknown): string {
+export function decisionModelTag(model: unknown): string {
   const id = typeof model === "string" ? model.trim() : ""
   if (!id) return ""
   const slash = id.lastIndexOf("/")
   const base = slash >= 0 && id.slice(slash + 1).startsWith("jev-") ? id.slice(slash + 1) : id
   const bare = base.replace(/^jev-/, "")
-  return `(jev:${bare || base})`
+  return `(decision:${bare || base})`
 }
 
-export interface JevModelRow {
+export interface DecisionModelRow {
   id: string
   /** Display name from the decision catalog, when it has one. */
   name?: string
@@ -4761,7 +4761,7 @@ export function parseGoDecisionModels(body: unknown): { models: string[]; api?: 
 export function describeModelRows(
   models: readonly (string | { id: string; group?: string; name?: string })[],
   faultOf?: (id: string) => string | undefined,
-): JevModelRow[] {
+): DecisionModelRow[] {
   return models.map((entry) => {
     const id = typeof entry === "string" ? entry : entry.id
     const group = typeof entry === "string" ? undefined : entry.group
@@ -4795,7 +4795,7 @@ export function favoritesFirst<T extends { id: string }>(
 }
 
 // ---------------------------------------------------------------------------
-// /jev-models dialog rows. Host-free: the TSX dialog renders these, and the
+// /decision-models dialog rows. Host-free: the TSX dialog renders these, and the
 // tests own the grouping/search rules without a renderer.
 // ---------------------------------------------------------------------------
 
@@ -4938,7 +4938,7 @@ export function pickerStep(rows: readonly PickerRow[], id: string | undefined, d
 /** The reactive label store draft: the base chain model plus one entry per
  * session ("" means "checked, no pin"). Structurally the same shape the
  * picker writes and the footer marker reads over the label store. */
-export interface JevLabelDraft {
+export interface DecisionLabelDraft {
   base?: string
   sessions?: Record<string, string>
 }
@@ -4948,7 +4948,7 @@ export interface JevLabelDraft {
  * first render instead of only after a describe() answer arrives; misses
  * on unknown options and never overwrites a base describe already filled
  * in. */
-export function seedJevBaseLabel(draft: JevLabelDraft, optionModel: unknown): void {
+export function seedDecisionBaseLabel(draft: DecisionLabelDraft, optionModel: unknown): void {
   const model = typeof optionModel === "string" ? optionModel.trim() : ""
   if (!draft.base && model) draft.base = model
 }
@@ -4956,7 +4956,7 @@ export function seedJevBaseLabel(draft: JevLabelDraft, optionModel: unknown): vo
 /** Marks a session whose describe() could not answer as "checked, no pin"
  * ("") so its label falls back to the base instead of staying unknown
  * forever - a failed check must not wedge the marker into silence. */
-export function settleUnverifiedJevSession(draft: JevLabelDraft, sessionID: string): void {
+export function settleUnverifiedDecisionSession(draft: DecisionLabelDraft, sessionID: string): void {
   if (draft.sessions === undefined || draft.sessions[sessionID] === undefined) {
     draft.sessions = { ...(draft.sessions ?? {}), [sessionID]: "" }
   }
@@ -5032,7 +5032,7 @@ export function parseDecisionIndex(json: unknown): Record<string, DecisionProvid
 }
 
 // ---------------------------------------------------------------------------
-// Jev auth plumbing: parsing `opencode auth export` and status-aware error
+// Decision auth plumbing: parsing `opencode auth export` and status-aware error
 // text. Pure functions; src/index.ts owns resolution order, caching and HTTP.
 // ---------------------------------------------------------------------------
 
@@ -5200,11 +5200,11 @@ export function deploymentFingerprint(endpoint: string, model: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Deployment diagnostics: classify a jev failure text and compose the
+// Deployment diagnostics: classify a decision failure text and compose the
 // init-check fault strings (config-error toast + per-call surfaces)
 // ---------------------------------------------------------------------------
 
-export interface JevFailureClass {
+export interface DecisionFailureClass {
   status: number | undefined
   detail: string
   kind: "model" | "credential" | "funds" | "gate" | "outage" | "unknown"
@@ -5221,7 +5221,7 @@ const OUTAGE_HINT = /upstream request failed|bad gateway|service unavailable/i
 const NETWORK_HINT =
   /fetch failed|unable to connect|network|connection|econn|enotfound|eai_again|ehostunreach|enetunreach|socket/i
 
-/** Classifies a jev endpoint failure text (jevAuthError form) so the init
+/** Classifies a decision endpoint failure text (decisionAuthError form) so the init
  * deployment check and the error rows read the same vocabulary. The model
  * check is deliberately narrow: HTTP 400 with a model-relative diagnostic -
  * endpoint shape, funds and refusal kinds get their own buckets. The
@@ -5229,13 +5229,13 @@ const NETWORK_HINT =
  * credential class (no store re-read, see DESIGN.md). A status-less
  * transport failure (the fetch could not reach the endpoint at all)
  * classifies as outage: the endpoint is unreachable for every model. */
-export function classifyJevFailure(message: unknown): JevFailureClass {
+export function classifyDecisionFailure(message: unknown): DecisionFailureClass {
   const text = typeof message === "string" ? message : String(message ?? "")
-  const m = text.match(/jev: (?:upstream )?(\d{3})/)
+  const m = text.match(/decision: (?:upstream )?(\d{3})/)
   const status = m ? Number(m[1]) : undefined
   const dash = text.indexOf(" - ")
   const detail = dash >= 0 ? text.slice(dash + 3).trim() : ""
-  const kind: JevFailureClass["kind"] =
+  const kind: DecisionFailureClass["kind"] =
     status === 400 && MODEL_HINT.test(text) && MODEL_MISSING.test(text)
       ? "model"
       : status === 401
@@ -5267,7 +5267,7 @@ export function classifyJevFailure(message: unknown): JevFailureClass {
 export function judgeFailureRetryable(message: unknown): boolean {
   const text =
     typeof message === "string" ? message : String((message as any)?.message ?? message ?? "")
-  const { status, kind } = classifyJevFailure(text)
+  const { status, kind } = classifyDecisionFailure(text)
   if (kind === "credential" || kind === "gate" || kind === "model") return false
   if (kind === "funds" || kind === "outage") return true
   if (status !== undefined) {
@@ -5286,10 +5286,10 @@ export function judgeFailureRetryable(message: unknown): boolean {
 }
 
 export interface DeploymentFault {
-  kind: JevFailureClass["kind"] | "no-credential" | "no-endpoint"
-  /** Config-level wording for the "[jev-config-error]" toast (with host/model/remedy). */
+  kind: DecisionFailureClass["kind"] | "no-credential" | "no-endpoint"
+  /** Config-level wording for the "[decision-config-error]" toast (with host/model/remedy). */
   message: string
-  /** Per-call wording, jevAuthError-shaped, so jevUserError classes it and
+  /** Per-call wording, decisionAuthError-shaped, so decisionUserError classes it and
    * judged call sites surface exactly the same failure as a live outage. */
   surface: string
   /** Set for a status-less transport outage: the endpoint refused or did not
@@ -5307,7 +5307,7 @@ const hostOf = (endpoint: string): string => {
 
 /** Composes the single fault wording for an init check that failed. The
  * config toast reads `message`; judged calls throw `surface` (which
- * jevUserError then classes into per-session rows). Titles stay short; no
+ * decisionUserError then classes into per-session rows). Titles stay short; no
  * key material ever enters these strings (the diagnostic text is the
  * endpoint's own). */
 export function deployFaultText(
@@ -5321,49 +5321,49 @@ export function deployFaultText(
       return {
         kind,
         message: `no credential for ${host} - set the provider's apiKey in the opencode config (settings.apiKey, optionally as "{env:VAR}") or run \`opencode auth login\``,
-        surface: "jev: no credential for this deployment - set the provider's apiKey in the opencode config or run `opencode auth login`",
+        surface: "decision: no credential for this deployment - set the provider's apiKey in the opencode config or run `opencode auth login`",
       }
     case "no-endpoint":
       return {
         kind,
         message: `no endpoint resolved for provider "${host}" - register the provider in the opencode config${detailS}`,
-        surface: "jev: no endpoint resolved - register the provider in the opencode config",
+        surface: "decision: no endpoint resolved - register the provider in the opencode config",
       }
     case "model":
       return {
         kind,
         message: `model ${model} is not available at ${host}${detailS} - point the plugin options' model at a model the deployment serves`,
-        surface: `jev: model ${model} not available at ${host}${detailS}`,
+        surface: `decision: model ${model} not available at ${host}${detailS}`,
       }
     case "credential":
       return {
         kind,
         message: `credential rejected for ${host} - the key is expired or wrong for this deployment (keys pair with their deployment; expired keys need a new one from the provider's console)`,
-        surface: `jev: 401 - ${detail || "credential rejected (wrong deployment: key and endpoint must pair)"}`,
+        surface: `decision: 401 - ${detail || "credential rejected (wrong deployment: key and endpoint must pair)"}`,
       }
     case "funds":
       return {
         kind,
         message: `the deployment account at ${host} has no funds - top up and retry`,
-        surface: `jev: 402 - ${detail || "insufficient funds on the deployment account"}`,
+        surface: `decision: 402 - ${detail || "insufficient funds on the deployment account"}`,
       }
     case "gate":
       return {
         kind,
         message: `the deployment at ${host} refused the request (gate) - check account/deployment pairing`,
-        surface: `jev: 403 - ${detail || "endpoint refused the request"}`,
+        surface: `decision: 403 - ${detail || "endpoint refused the request"}`,
       }
     case "outage":
       return {
         kind,
         message: `the deployment at ${host} is currently unavailable${detailS} - judged features fail closed until it answers`,
-        surface: `jev: upstream unavailable - ${detail || "the deployment is not answering"}`,
+        surface: `decision: upstream unavailable - ${detail || "the deployment is not answering"}`,
       }
     default:
       return {
         kind: "unknown",
         message: `the deployment check at ${host} failed unexpectedly${detailS}`,
-        surface: `jev: check failed - ${detail || "unexpected deployment response"}`,
+        surface: `decision: check failed - ${detail || "unexpected deployment response"}`,
       }
   }
 }
@@ -5567,14 +5567,14 @@ export function credentialRejected(status: number, detail: string): boolean {
  * free-tier gate); the well-known pairing hint ("key and endpoint must come
  * from the same deployment") is the fallback for responses without detail.
  */
-export function jevAuthError(status: number, detail: string): string {
+export function decisionAuthError(status: number, detail: string): string {
   if (status === 401)
-    return `jev: 401 - ${detail || "credential rejected (expired key or wrong deployment: key and endpoint must come from the same deployment)"}`
+    return `decision: 401 - ${detail || "credential rejected (expired key or wrong deployment: key and endpoint must come from the same deployment)"}`
   if (status === 402)
-    return `jev: 402 - ${detail || "insufficient funds on the Console inference account (top up in the OpenCode Console)"}`
+    return `decision: 402 - ${detail || "insufficient funds on the Console inference account (top up in the OpenCode Console)"}`
   if (status === 403)
-    return `jev: 403 - ${detail || "endpoint refused the request (key and endpoint must come from the same deployment)"}`
-  return `jev: upstream ${status}${detail ? ` - ${detail}` : ""}`
+    return `decision: 403 - ${detail || "endpoint refused the request (key and endpoint must come from the same deployment)"}`
+  return `decision: upstream ${status}${detail ? ` - ${detail}` : ""}`
 }
 
 // ---------------------------------------------------------------------------
@@ -5586,7 +5586,7 @@ export function jevAuthError(status: number, detail: string): string {
 // state, combined by fixed thresholds in code - never by the model choosing
 // an action. Two questions are adapted from the recipe (reversible,
 // serves_task); `harmful` is ours and is what auto-refusal is built on (the
-// recipe cannot enact refusals - it only ever leaves the prompt). Jev never
+// recipe cannot enact refusals - it only ever leaves the prompt). Decision never
 // picks the permission effect: approve adds up to `allow`, refuse to
 // `deny`, and the unresolved band takes the effect `onNoVerdict` prices it
 // at (allow by default). Enforcement stays with the
@@ -5893,11 +5893,11 @@ export interface PermissionRule {
   /**
    * The effect this rule resolves to: `"allow"` or `"deny"` enact it without
    * a judgment, `"ask"` leaves the request exactly as configured (plain
-   * prompt, no jev verdict, no annotation), `"system-one"` routes the
-   * request through the jev judgment with the rule's `context` remark.
+   * prompt, no decision verdict, no annotation), `"system-one"` routes the
+   * request through the decision judgment with the rule's `context` remark.
    */
   effect: PermissionEffect
-  /** Remark passed to jev verbatim; only meaningful with `"system-one"`. */
+  /** Remark passed to decision verbatim; only meaningful with `"system-one"`. */
   context?: string
   /** Note posted once per session to the agent context when a matching
    * request resolves: a string fires on any prompt, an object fires the
@@ -5955,7 +5955,7 @@ export function parsePermissions(raw: [] | unknown): PermissionRule[] {
 /**
  * Same matching as OpenCode 2 permission rules: entries apply in order, and
  * the LAST matching rule wins. Returns the matching rule, or null when no
- * ruleset rule matches (straight to the jev judgment).
+ * ruleset rule matches (straight to the decision judgment).
  */
 export function lookupPermission(
   action: string,
@@ -6035,7 +6035,7 @@ export interface HintRule {
   action?: string
   /** Resource glob the request resources must match. */
   resource: string
-  /** Remark passed to jev verbatim when a matching request is judged. */
+  /** Remark passed to decision verbatim when a matching request is judged. */
   text: string
 }
 
@@ -6067,7 +6067,7 @@ export function shellChainSegments(resource: string): string[] {
  * and the whole string keeps an opinion too. The strongest rule wins - a
  * chain is only as privileged as its weakest part: deny > ask > allow, and
  * allow only when EVERY candidate string matched an allow rule. Returns null
- * to fall through to the jev judgment.
+ * to fall through to the decision judgment.
  */
 export function chainPermissionEffect(
   action: string,
@@ -6397,7 +6397,7 @@ export type ApprovalReason =
 export interface ApprovalOutcome {
   /** What the caller applies: allow auto-runs, deny refuses, ask prompts. */
   effect: "allow" | "deny" | "ask"
-  /** Human/model-facing one-liner; always starts with "[jev] ". */
+  /** Human/model-facing one-liner; always starts with "[decision] ". */
   note: string
   /** The verdict that became decisive, when one did. */
   verdict?: ApprovalVerdict
@@ -6458,14 +6458,14 @@ export function resolveApproval(input: ApprovalInput): ApprovalOutcome {
     if (policy.onRefuse === "ask")
       return {
         effect: "ask",
-        note: `[jev] refuses (${pct}) - held for you`,
+        note: `[decision] refuses (${pct}) - held for you`,
         verdict: "refuse",
         confidence: harmful,
         reason: "hold-refuse",
       }
     return {
       effect: "deny",
-      note: `[jev] refused (${pct}) - the agent must pick another approach`,
+      note: `[decision] refused (${pct}) - the agent must pick another approach`,
       verdict: "refuse",
       confidence: harmful,
       reason: "refuse-bar-met",
@@ -6486,12 +6486,12 @@ export function resolveApproval(input: ApprovalInput): ApprovalOutcome {
     if (policy.onApprove === "ask")
       return {
         effect: "ask",
-        note: `[jev] approves (${pct}) - held for you`,
+        note: `[decision] approves (${pct}) - held for you`,
         verdict: "approve",
         confidence: shown,
         reason: "hold-approve",
       }
-    return { effect: "allow", note: `[jev] approved (${pct})`, verdict: "approve", confidence: shown }
+    return { effect: "allow", note: `[decision] approved (${pct})`, verdict: "approve", confidence: shown }
   }
 
   // The unclear band: no verdict formed. The note names the first failing
@@ -6500,19 +6500,19 @@ export function resolveApproval(input: ApprovalInput): ApprovalOutcome {
   // request, "ask" keeps the annotated prompt it already carried, "deny"
   // refuses with the reason as tool feedback.
   if (reversible === undefined && harmful === undefined && (!input.task || scores.serves_task === undefined))
-    return noVerdict(policy, "[jev] verdict unavailable", "verdict-unavailable")
+    return noVerdict(policy, "[decision] verdict unavailable", "verdict-unavailable")
   if (reversible === undefined)
-    return noVerdict(policy, "[jev] unclear (reversible unavailable)", "reversible-unavailable")
+    return noVerdict(policy, "[decision] unclear (reversible unavailable)", "reversible-unavailable")
   if (reversible < reversibleBar(bars))
-    return noVerdict(policy, `[jev] reversible ${fmtOf(reversible)} (below ${fmtOf(reversibleBar(bars))})`, "reversible-below-bar")
+    return noVerdict(policy, `[decision] reversible ${fmtOf(reversible)} (below ${fmtOf(reversibleBar(bars))})`, "reversible-below-bar")
   if (input.task) {
     if (serves === undefined)
-      return noVerdict(policy, "[jev] unclear (serves_task unavailable)", "serves-task-unavailable")
+      return noVerdict(policy, "[decision] unclear (serves_task unavailable)", "serves-task-unavailable")
     if (serves < servesTaskBar(bars))
-      return noVerdict(policy, `[jev] off-task (serves_task ${fmtOf(serves)})`, "serves-task-below-bar")
+      return noVerdict(policy, `[decision] off-task (serves_task ${fmtOf(serves)})`, "serves-task-below-bar")
   }
-  if (harmful === undefined) return noVerdict(policy, "[jev] unclear (harmful unavailable)", "harmful-unavailable")
-  return noVerdict(policy, `[jev] unclear (harmful ${fmtOf(harmful)})`, "harmful-over-ceiling")
+  if (harmful === undefined) return noVerdict(policy, "[decision] unclear (harmful unavailable)", "harmful-unavailable")
+  return noVerdict(policy, `[decision] unclear (harmful ${fmtOf(harmful)})`, "harmful-over-ceiling")
 }
 
 // -- agent-initiated escalation (approvals.escalation) --
@@ -6611,7 +6611,7 @@ export function escalationGrantsCover(
 /** The storage key for one location's grants: plugin storage is scoped to
  * the plugin, not the project, so the key carries the location. */
 export function escalationGrantsKey(location: string | undefined): string {
-  return `jev-approval-grants/${location || "default"}`
+  return `decision-approval-grants/${location || "default"}`
 }
 
 /** Malformed or expired blobs rebuild as empty instead of throwing; at
@@ -6636,7 +6636,7 @@ export function pruneEscalationGrants(
  * operator can tell a real danger from a rubric stretch. */
 export function escalationNote(reason: string, cause: string): string {
   const clean = reason.replace(/\s+/g, " ").trim().slice(0, 400)
-  return `[jev] escalated by agent (${cause}): ${clean || "(no reason given)"}`
+  return `[decision] escalated by agent (${cause}): ${clean || "(no reason given)"}`
 }
 
 /** Classify a judgment failure for the stats: aborts/timeouts come from the

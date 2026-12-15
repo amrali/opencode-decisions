@@ -1,8 +1,8 @@
 // Auth plumbing tests: auth-export parsing and status-aware error text.
-// Pure logic, no plugin host, no live jev, no subprocess.
+// Pure logic, no plugin host, no live decision, no subprocess.
 
 import { describe, expect, test } from "bun:test"
-import { credentialRejected, jevAuthError, parseAuthExport, parseAuthExportMeta } from "../src/logic"
+import { credentialRejected, decisionAuthError, parseAuthExport, parseAuthExportMeta } from "../src/logic"
 
 const OTHER_ENTRY = {
   id: "cred_o",
@@ -153,35 +153,35 @@ describe("parseAuthExportMeta", () => {
   })
 })
 
-describe("jevAuthError", () => {
+describe("decisionAuthError", () => {
   test("the endpoint's own diagnostic wins", () => {
-    expect(jevAuthError(401, "This API key has expired.")).toBe(
-      "jev: 401 - This API key has expired.",
+    expect(decisionAuthError(401, "This API key has expired.")).toBe(
+      "decision: 401 - This API key has expired.",
     )
   })
 
   test("401 falls back to credential rejection with the pairing hint", () => {
-    expect(jevAuthError(401, "")).toBe(
-      "jev: 401 - credential rejected (expired key or wrong deployment: key and endpoint must come from the same deployment)",
+    expect(decisionAuthError(401, "")).toBe(
+      "decision: 401 - credential rejected (expired key or wrong deployment: key and endpoint must come from the same deployment)",
     )
   })
 
   test("402 reads as lack of funds, never as a pairing problem", () => {
-    expect(jevAuthError(402, "")).toBe(
-      "jev: 402 - insufficient funds on the Console inference account (top up in the OpenCode Console)",
+    expect(decisionAuthError(402, "")).toBe(
+      "decision: 402 - insufficient funds on the Console inference account (top up in the OpenCode Console)",
     )
   })
 
   test("403 falls back to the pairing rule", () => {
-    expect(jevAuthError(403, "")).toBe(
-      "jev: 403 - endpoint refused the request (key and endpoint must come from the same deployment)",
+    expect(decisionAuthError(403, "")).toBe(
+      "decision: 403 - endpoint refused the request (key and endpoint must come from the same deployment)",
     )
   })
 
   test("other statuses read as upstream failures, with detail when present", () => {
-    expect(jevAuthError(500, "")).toBe("jev: upstream 500")
-    expect(jevAuthError(502, "Upstream request failed")).toBe(
-      "jev: upstream 502 - Upstream request failed",
+    expect(decisionAuthError(500, "")).toBe("decision: upstream 500")
+    expect(decisionAuthError(502, "Upstream request failed")).toBe(
+      "decision: upstream 502 - Upstream request failed",
     )
   })
 })

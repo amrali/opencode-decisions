@@ -4,8 +4,8 @@
 // host - no judged fetch is stubbed anywhere.
 //
 // Opt-in: bun test runs hermetically by default. Run these with
-//   JEV_LIVE=1 [an `opencode auth login` session] bun test ./test/route-live.test.ts
-// Without JEV_LIVE every test below is skipped and `plugin` is never
+//   DECISION_LIVE=1 [an `opencode auth login` session] bun test ./test/route-live.test.ts
+// Without DECISION_LIVE every test below is skipped and `plugin` is never
 // imported, so no credential store is touched at all.
 //
 // Credential reality (what the operator chose by running this): HOME is
@@ -16,7 +16,7 @@
 // freshly-refreshed Console session key, exactly the deployment the live
 // run intends. The key itself is never logged or printed here.
 //
-// Model: the run command decides (JEV_MODEL), never the fixture; the
+// Model: the run command decides (DECISION_MODEL), never the fixture; the
 // plugin reads it from env or the `model` plugin option (jev-1.13-free
 // stays the baked default).
 //
@@ -45,11 +45,11 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-const RUN = process.env.JEV_LIVE === "1"
+const RUN = process.env.DECISION_LIVE === "1"
 // HOME pin: even when the operator half-configures and the credential chain
 // reaches the CLI store branch, the subprocess channel sees a scratch home,
 // never the operator's own store.
-const HOME = RUN ? mkdtempSync(join(tmpdir(), "jev-live-test-")) : ""
+const HOME = RUN ? mkdtempSync(join(tmpdir(), "decision-live-test-")) : ""
 const PREV_HOME = process.env.HOME
 if (RUN) {
   // XDG_DATA_HOME must stay UNPINNED: the db-backed store fallback is
@@ -165,7 +165,7 @@ function makeHost(options: Record<string, any>, catalog: any[], contextRows: any
 
   const ctx: any = {
     options,
-    location: { directory: "/tmp/jev-live" },
+    location: { directory: "/tmp/decision-live" },
     app: { version: "0.0.0-live-test" },
     storage: {
       get: async (key: string) => kv.get(key),
@@ -343,7 +343,7 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
   // The three model decisions the router owns, each live against the same
   // built pool:
   //  - switch: minConfidence at the clamp floor (0.26), so any judged pick
-  //    with real confidence applies; the "route: ... -> ... (jev pick ..."
+  //    with real confidence applies; the "route: ... -> ... (decision pick ..."
   //    log and the applied (model, level) pair are decision evidence
   //  - keep: minConfidence at the clamp ceiling (0.99), so any judged pick
   //    below it is kept; the "uncertain ... - keeping" log is deterministic
@@ -381,7 +381,7 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
           expect(judged).toBe(true)
           const switched = host.switchCalls.slice(before)
           const logs = captured.slice(logsAt)
-          const pickLog = logs.some((l) => l.includes("jev pick"))
+          const pickLog = logs.some((l) => l.includes("decision pick"))
           const keepLog = logs.some((l) => l.includes("uncertain"))
           expect(pickLog || keepLog).toBe(true)
           expect(pickLog && keepLog).toBe(false) // one outcome per prompt

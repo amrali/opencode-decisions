@@ -1,6 +1,6 @@
-// The jev-config RPC: the bridge between the plugin's two halves for
-// /jev-models. The server half (src/index.ts) registers the methods over
-// `ctx.rpc.register`; the TUI half (src/tui.ts, src/footer-jev-model.tsx)
+// The decision-config RPC: the bridge between the plugin's two halves for
+// /decision-models. The server half (src/index.ts) registers the methods over
+// `ctx.rpc.register`; the TUI half (src/tui.ts, src/footer-decision-model.tsx)
 // calls them through the generated client (`context.client.rpc(definition)`).
 // The descriptor is shared so both sides agree on method names and shapes.
 //
@@ -13,13 +13,13 @@
 // JSON Schema given below, so each returned object carries exactly the
 // declared keys - optional fields are omitted rather than sent undefined.
 // "method" property names are local: descriptor ids must not collide across
-// plugins, so "jev-config" stays jev-specific.
+// plugins, so "decision-config" stays decision-specific.
 
-export const JEV_RPC_ID = "jev-config"
+export const DECISION_RPC_ID = "decision-config"
 
 /** What describe(sessionID?) returns: the base chain model, the session's
  * stored pin if any, and the picker's candidate ids with cached faults. */
-export interface JevModelsInfo {
+export interface DecisionModelsInfo {
   base: string
   models: Array<{ id: string; name?: string; fault?: string; group?: string }>
   pick?: string
@@ -27,15 +27,15 @@ export interface JevModelsInfo {
 
 /** What a successful set/reset answer: ok=false carries the fault message
  * the deployment check produced, so the TUI can toast the reason. */
-export interface JevSetResult {
+export interface DecisionSetResult {
   ok: boolean
   message?: string
 }
 
-/** One registered routing entry's pool as /jev-status shows it: what the
+/** One registered routing entry's pool as /decision-status shows it: what the
  * config declared, what the sources contributed, what the review
  * disjointness subtracted, and what the session catalog currently accepts. */
-export interface JevStatusPool {
+export interface DecisionStatusPool {
   id: string
   review: boolean
   /** Picker title (name plus aliases). Optional for older hosts. */
@@ -54,7 +54,7 @@ export interface JevStatusPool {
 }
 
 /** Live routing context for the session the panel was opened from. */
-export interface JevStatusSession {
+export interface DecisionStatusSession {
   /** The session's current chat model, `provider/id`. */
   model: string
   /** "model + effort", "model", "effort only", or "off". */
@@ -72,7 +72,7 @@ export interface JevStatusSession {
 }
 
 /** How the last judged call authenticated. Provenance only, never material. */
-export interface JevStatusAuth {
+export interface DecisionStatusAuth {
   source: "registry" | "cli-store" | "auth-json" | "none"
   type?: "key" | "oauth"
   /** OAuth session expiry, ISO timestamp, when the store exposes one. */
@@ -89,7 +89,7 @@ export interface JevStatusAuth {
  * would refuse them under the workspace's training switches. `routes` lists,
  * per routing entry, the models that entry can route to, for the panel's
  * mark. */
-export interface JevStatusRouteMark {
+export interface DecisionStatusRouteMark {
   /** Display title of the routing entry ("Auto", "Auto Review", …). */
   route: string
   /** Review-kind entry: its models are excluded from the default cut. */
@@ -97,18 +97,18 @@ export interface JevStatusRouteMark {
   models: string[]
 }
 
-export interface JevStatusRanking {
+export interface DecisionStatusRanking {
   /** The leaderboard fetch state behind the window. */
   source: "live" | "snapshot" | "none" | "unknown"
   cheap: string[]
   popular: string[]
   strong: string[]
-  routes: JevStatusRouteMark[]
+  routes: DecisionStatusRouteMark[]
   consentBlocked: string[]
 }
 
-/** One read-only snapshot for the /jev-status panel. */
-export interface JevStatusInfo {
+/** One read-only snapshot for the /decision-status panel. */
+export interface DecisionStatusInfo {
   /** Selected deployment (provider option text). */
   provider: string
   endpoint: string
@@ -122,9 +122,9 @@ export interface JevStatusInfo {
   /** Detected OpenCode host version, without the `opencode/` UA prefix. */
   host?: string
   /** The session this snapshot was taken for. */
-  session?: JevStatusSession
+  session?: DecisionStatusSession
   /** Credential provenance for the last resolved key. */
-  auth?: JevStatusAuth
+  auth?: DecisionStatusAuth
   health: {
     ok: boolean
     /** The chain member serving judgments; absent when none answers. */
@@ -133,17 +133,17 @@ export interface JevStatusInfo {
     primaryChecked?: boolean
     /** The primary's fault; rides a faulted chain only. */
     fault?: string
-    /** The jev-config event surface is available. */
+    /** The decision-config event surface is available. */
     events: boolean
     /** When the cached deployment verdict was taken (ISO). */
     checkedAt?: string
   }
   models: Array<{ id: string; fault?: string; group?: string }>
   features: Array<{ name: string; state: string }>
-  pools: JevStatusPool[]
+  pools: DecisionStatusPool[]
   /** Full ranking by each pool axis; absent when the session lists no
    * Console chat provider. */
-  ranking?: JevStatusRanking
+  ranking?: DecisionStatusRanking
 }
 
 /** One screening verdict, sent server -> TUI over the `screen` event. This is
@@ -151,7 +151,7 @@ export interface JevStatusInfo {
  * toasts without writing anything to the session transcript. `error` carries
  * a failed screen (the TUI toasts the diagnostic; the result text stays
  * untouched for local tools). */
-export interface JevScreenEvent {
+export interface DecisionScreenEvent {
   sessionID?: string
   /** Tool whose output was screened. */
   tool: string
@@ -467,7 +467,7 @@ const events = {
 /** Builds the descriptor, with the host's Rpc.define when it resolves (so
  * the runtime owns the shape validation) and the raw structural descriptor
  * otherwise. */
-export async function makeJevRpc(): Promise<unknown> {
+export async function makeDecisionRpc(): Promise<unknown> {
   let define: ((definition: unknown) => unknown) | undefined = undefined
   try {
     const mod: any = await import("@opencode/plugin/rpc")
@@ -476,18 +476,18 @@ export async function makeJevRpc(): Promise<unknown> {
     // older host without the rpc module: the structural descriptor still
     // works for register()/client.rpc()
   }
-  const definition = { id: JEV_RPC_ID, methods, events }
+  const definition = { id: DECISION_RPC_ID, methods, events }
   return define ? define(definition) : definition
 }
 
-/** TUI half helper: the jev-config subclient over the CLI plugin's generated
+/** TUI half helper: the decision-config subclient over the CLI plugin's generated
  * client, or undefined when the host has no rpc surface. Failures degrade to
- * undefined rather than throw - /jev-models toasts instead. */
-export async function jevRpcClientOf(context: any): Promise<any | undefined> {
+ * undefined rather than throw - /decision-models toasts instead. */
+export async function decisionRpcClientOf(context: any): Promise<any | undefined> {
   try {
     const client: any = context?.client
     if (!client || typeof client.rpc !== "function") return undefined
-    const definition = await makeJevRpc()
+    const definition = await makeDecisionRpc()
     if (!definition) return undefined
     return client.rpc(definition)
   } catch {
@@ -495,27 +495,27 @@ export async function jevRpcClientOf(context: any): Promise<any | undefined> {
   }
 }
 
-export interface JevEventSubscription {
+export interface DecisionEventSubscription {
   /** True when the host exposes the RPC event surface. */
   active: boolean
   dispose: () => void
 }
 
-/** TUI/GUI helper: subscribe to the jev-config events. Re-call it after
+/** TUI/GUI helper: subscribe to the decision-config events. Re-call it after
  * `server.connected` - `ctx.client` changes when the server restarts and the
  * old subscriptions go stale. Handler exceptions are swallowed so one bad
  * payload never tears down the rest. */
-export async function subscribeJevEvents(
+export async function subscribeDecisionEvents(
   context: any,
   handlers: Record<string, (data: any) => void>,
-): Promise<JevEventSubscription> {
+): Promise<DecisionEventSubscription> {
   const stops: Array<() => void> = []
   try {
-    const jev = await jevRpcClientOf(context)
-    const on = jev?.events?.on
+    const decision = await decisionRpcClientOf(context)
+    const on = decision?.events?.on
     if (typeof on !== "function") return { active: false, dispose: () => {} }
     for (const [name, handler] of Object.entries(handlers)) {
-      const stop = on.call(jev.events, name, (event: any) => {
+      const stop = on.call(decision.events, name, (event: any) => {
         try {
           handler(event?.data)
         } catch {}
@@ -546,37 +546,71 @@ export async function subscribeJevEvents(
 // label store of the prompt footer status slot): the base chain model plus
 // one optional pin per session ("" means "checked, no pin" so an unknown
 // session can stay unlabeled until its describe returns).
-export interface JevModelStore {
+export interface DecisionModelStore {
   base?: string
   sessions?: Record<string, string>
 }
 
-export const JEV_MODEL_STORE_KEY = "jev-model-label"
+export const DECISION_MODEL_STORE_KEY = "decision-model-label"
 
 // The TUI reactive store shape behind the picker's favorites: the picker refs
 // (bare ids from a flat "models" option or "<provider>/<id>" grouped refs)
 // starred with the dialog's ctrl+f action, listed under a Favorites section
 // like the built-in /models picker.
-export interface JevFavoritesStore {
+export interface DecisionFavoritesStore {
   favorites?: string[]
 }
 
-export const JEV_FAVORITES_STORE_KEY = "jev-model-favorites"
+export const DECISION_FAVORITES_STORE_KEY = "decision-model-favorites"
 
 // Recently pinned decision models, newest first (bounded by the picker).
 // Shared like the favorites list, so every TUI instance shows the same Recent
 // section and a pick made here appears there on the next open.
-export interface JevRecentStore {
+export interface DecisionRecentStore {
   ids?: string[]
 }
 
-export const JEV_RECENT_STORE_KEY = "jev-model-recent"
+export const DECISION_RECENT_STORE_KEY = "decision-model-recent"
 
 // TUI-local view of the concrete model serving each routed session. Filled by
 // the server's `route` event; the footer reads it instead of native
 // model-switched rows, which now only appear when routing changes provider.
-export interface JevRouteStore {
+export interface DecisionRouteStore {
   sessions?: Record<string, { model: string; variant?: string; entry?: string }>
 }
 
-export const JEV_ROUTE_STORE_KEY = "jev-routed-model"
+export const DECISION_ROUTE_STORE_KEY = "decision-routed-model"
+
+// One-time state migration on upgrade from the old `jev-*` keys. Run before any
+// `storage.store(...)` is created so the new key is seeded from the old blob
+// only when it is still empty. Internal/cached keys are included so a restart
+// does not re-ping deployments; the helper is a no-op on hosts whose storage
+// exposes no get/set pair.
+export async function migrateLegacyStorage(storage: any): Promise<void> {
+  if (typeof storage?.get !== "function" || typeof storage?.set !== "function") return
+  const pairs: Array<[string, string]> = [
+    ["jev-model-label", DECISION_MODEL_STORE_KEY],
+    ["jev-model-favorites", DECISION_FAVORITES_STORE_KEY],
+    ["jev-model-recent", DECISION_RECENT_STORE_KEY],
+    ["jev-routed-model", DECISION_ROUTE_STORE_KEY],
+    ["jev-audit", "decision-audit"],
+    ["jev-audit-view", "decision-audit-view"],
+    ["jev-status", "decision-status"],
+    ["jev-status-rank", "decision-status-rank"],
+    ["jev-config-fault-shown", "decision-config-fault-shown"],
+    ["jev-init-fault", "decision-init-fault"],
+    ["jev-approval-stats", "decision-approval-stats"],
+    ["jev-decision-catalog", "decision-catalog"],
+    ["jev-leaderboard", "decision-leaderboard"],
+    ["jev-benchmarks", "decision-benchmarks"],
+  ]
+  for (const [oldKey, newKey] of pairs) {
+    try {
+      if ((await storage.get(newKey)) !== undefined) continue
+      const old = await storage.get(oldKey)
+      if (old !== undefined) await storage.set(newKey, old)
+    } catch {
+      // A missing or unreadable legacy key is simply left behind.
+    }
+  }
+}

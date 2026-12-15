@@ -30,7 +30,7 @@ export interface AuditEntry {
   preview?: string
 }
 
-export const AUDIT_STORE_KEY = "jev-audit"
+export const AUDIT_STORE_KEY = "decision-audit"
 
 /** Ring size: the panel scrolls and filters over this, so it stays bounded. */
 export const AUDIT_CAP = 200

@@ -1,30 +1,30 @@
-// TUI half of the jev plugin: turns the server plugin's "[jev-error] …"
+// TUI half of the plugin: turns the server plugin's "[decision-error] …"
 // synthetic rows into the same top-corner error toasts OpenCode shows for
-// its own failures, and its "[jev-config-error] …" init-fault rows into a
+// its own failures, and its "[decision-config-error] …" init-fault rows into a
 // once-per-config-change toast (same mark-rows channel, own layer). The
-// server posts one row per failed jev call (see src/index.ts surfaceJev) -
+// server posts one row per failed decision call (see src/index.ts surfaceDecision) -
 // every failure toasts, on purpose; the config layer is the only cadence
 // that keeps a dedupe gate.
 //
 // Also composes the audit panel (src/audit-panel.tsx, solid JSX - the TUI
 // loader compiles TSX with its Solid transform) and the prompt-footer
-// markers. /jev-audit is the one event panel: /jev-screen-history retired
+// markers. /decision-audit is the one event panel: /decision-screen-history retired
 // into its screen filter. The screen verdicts still toast here.
 //
-// Also drives /jev-models (switch the decision model for the
-// current session): the dialog calls the server half through the jev-config
+// Also drives /decision-models (switch the decision model for the
+// current session): the dialog calls the server half through the decision-config
 // rpc (src/rpc.ts), which verifies every pick with the init ping before
 // storing the pin. The prompt-footer marker for the active model renders in
-// src/footer-jev-model.tsx.
+// src/footer-decision-model.tsx.
 //
 // Kept import-free: this module is loaded by the TUI plugin runtime, whose
 // own `@opencode/plugin/tui` re-exports pull solid-js in. A structural shape
 // (id + setup, exactly what the runtime validates) avoids that dependency.
 import {
-  JEVS_ERROR_MARK,
-  JEV_CONFIG_ERROR_MARK,
+  DECISIONS_ERROR_MARK,
+  DECISION_CONFIG_ERROR_MARK,
   SCREEN_NOTICE_MARK,
-  jevModelTag,
+  decisionModelTag,
   favoritesFirst,
   parseScreenNotice,
   parseToastFilters,
@@ -37,16 +37,17 @@ import {
   type ToastLevel,
 } from "./logic"
 import {
-  jevRpcClientOf,
-  subscribeJevEvents,
-  JEV_FAVORITES_STORE_KEY,
-  JEV_MODEL_STORE_KEY,
-  JEV_RECENT_STORE_KEY,
-  JEV_ROUTE_STORE_KEY,
-  type JevFavoritesStore,
-  type JevModelStore,
-  type JevRecentStore,
-  type JevRouteStore,
+  decisionRpcClientOf,
+  migrateLegacyStorage,
+  subscribeDecisionEvents,
+  DECISION_FAVORITES_STORE_KEY,
+  DECISION_MODEL_STORE_KEY,
+  DECISION_RECENT_STORE_KEY,
+  DECISION_ROUTE_STORE_KEY,
+  type DecisionFavoritesStore,
+  type DecisionModelStore,
+  type DecisionRecentStore,
+  type DecisionRouteStore,
 } from "./rpc"
 import { AUDIT_STORE_KEY, appendAudit, auditEntryOf, type AuditEntry, type AuditKind } from "./audit"
 import { STATUS_STORE_KEY, type StatusStore } from "./status"
@@ -58,7 +59,7 @@ import { STATUS_STORE_KEY, type StatusStore } from "./status"
 import auditPanel from "./audit-panel.tsx"
 import statusPanel, { statusRefresh } from "./status-panel.tsx"
 import footerMarker from "./footer-marker.tsx"
-import footerModel, { sessionHolder } from "./footer-jev-model.tsx"
+import footerModel, { sessionHolder } from "./footer-decision-model.tsx"
 import { showModelsDialog } from "./models-dialog.tsx"
 
 interface ToastOptions {
@@ -138,7 +139,7 @@ interface TuiContext {
       readonly current?: () => { readonly name?: string } | undefined
     }
     /** Host versions with the model-style picker dialog (optional surface;
-     * /jev-models toasts the remedy when missing). */
+     * /decision-models toasts the remedy when missing). */
     readonly dialog?: {
       /** Resolves the picked option's value, or undefined on Escape/clear. */
       readonly select?: (options: SelectOptions) => Promise<string | undefined>
@@ -147,7 +148,7 @@ interface TuiContext {
     }
   }
   /** Host versions that expose generated rpc clients (optional surface) -
-   * the how /jev-models reaches the server half; see src/rpc.ts. */
+   * the how /decision-models reaches the server half; see src/rpc.ts. */
   readonly client?: {
     readonly rpc?: (definition: unknown) => {
       readonly describe?: (input: { sessionID?: string }) => Promise<any>
@@ -158,8 +159,9 @@ interface TuiContext {
 }
 
 export default {
-  id: "atvari.jev.tui",
+  id: "atvari.decision.tui",
   async setup(context: TuiContext & Record<string, any>) {
+    await migrateLegacyStorage((context.storage as any))
     const cleanups: Array<() => void | Promise<void>> = []
     // -- event toast filtering --
     // `toasts` sets, per event, the minimum severity that toasts (`info` /
@@ -175,10 +177,10 @@ export default {
     //   config  init deployment fault, once per changed config
     //   scrub   secret-like tokens removed from a prompt/tool input (counts only)
     //   approval permission resolution (deny/gate/fail toast; allow/ask quiet)
-    // Legacy/fallback: the corresponding "[jev-…]" synthetic rows on hosts
+    // Legacy/fallback: the corresponding "[decision-…]" synthetic rows on hosts
     // without the event surface. Subscriptions are re-established on
     // `server.connected` because ctx.client changes when the server restarts.
-    const shownConfig = context.storage.store<{ message: string }>("jev-config-fault-shown", {
+    const shownConfig = context.storage.store<{ message: string }>("decision-config-fault-shown", {
       initial: { message: "" },
     })
     // One config toast per fault message, across live events, the startup RPC
@@ -194,7 +196,7 @@ export default {
       } catch {}
       if (!shouldToast("config", "error")) return
       context.ui.toast.show({
-        title: "jev config",
+        title: "decision config",
         message: text,
         variant: "error",
         duration: 20_000,
@@ -212,7 +214,7 @@ export default {
       if (!shouldToast("screen", severity)) return
       if (item.verdict === "error") {
         context.ui.toast.show({
-          title: "jev-screen",
+          title: "decision-screen",
           message: `screen unavailable: ${item.note ?? item.label}`,
           variant: severity,
           duration: 10_000,
@@ -220,7 +222,7 @@ export default {
         return
       }
       context.ui.toast.show({
-        title: "jev-screen",
+        title: "decision-screen",
         message: `${item.verdict}: ${item.label}${item.junk !== undefined || item.injection !== undefined ? ` (junk=${item.junk ?? "?"} injection=${item.injection ?? "?"})` : ""}`,
         variant: severity,
         duration: 10_000,
@@ -237,10 +239,10 @@ export default {
       filter: AuditKind | "all"
       expanded: Record<string, boolean>
       selected?: string
-    }>("jev-audit-view", { initial: { filter: "all", expanded: {} } })
+    }>("decision-audit-view", { initial: { filter: "all", expanded: {} } })
     // Concrete model/effort of the last routed turn, keyed by session. UI-only
     // (footer + status): no transcript row is written for a normal route.
-    const routeStore = context.storage.memory<JevRouteStore>(JEV_ROUTE_STORE_KEY, {
+    const routeStore = context.storage.memory<DecisionRouteStore>(DECISION_ROUTE_STORE_KEY, {
       initial: { sessions: {} },
     })
     const recordAudit = (kind: AuditKind, data: any): void => {
@@ -267,7 +269,7 @@ export default {
         if (!sid) return
         const model = typeof data?.model === "string" ? data.model : ""
         try {
-          routeStore[1]?.((draft: JevRouteStore) => {
+          routeStore[1]?.((draft: DecisionRouteStore) => {
             const sessions = { ...(draft.sessions ?? {}) }
             if (!model) delete sessions[sid]
             else {
@@ -290,7 +292,7 @@ export default {
         if (!message) return
         if (!shouldToast("error", "error")) return
         context.ui.toast.show({
-          title: "jev",
+          title: "decision",
           message,
           variant: "error",
           duration: 10_000,
@@ -307,7 +309,7 @@ export default {
         if (!message) return
         if (!shouldToast("warning", "warning")) return
         context.ui.toast.show({
-          title: "jev warning",
+          title: "decision warning",
           message,
           variant: "warning",
           duration: 12_000,
@@ -321,7 +323,7 @@ export default {
         if (!shouldToast("scrub", "warning")) return
         const where = data.kind === "prompt" ? "the prompt" : (data.tool ?? "a tool input")
         context.ui.toast.show({
-          title: "jev scrub",
+          title: "decision scrub",
           message: `removed ${hits} secret-like token(s) from ${where}`,
           variant: "warning",
           duration: 8_000,
@@ -338,7 +340,7 @@ export default {
         const action = typeof data.action === "string" ? data.action : "permission"
         const resource = typeof data.resource === "string" && data.resource ? ` ${data.resource}` : ""
         context.ui.toast.show({
-          title: "jev approval",
+          title: "decision approval",
           message: `${outcome === "fail" ? "judgment failed" : outcome === "gate" ? "gated" : "denied"}: ${action}${resource}`,
           variant: outcome === "fail" ? "warning" : "error",
           duration: 10_000,
@@ -353,8 +355,8 @@ export default {
     // also covers a TUI that started after the live config event.
     const refreshConfigFault = async (): Promise<void> => {
       try {
-        const jev = await jevRpcClientOf(context)
-        const status = await jev?.configFault?.({})
+        const decision = await decisionRpcClientOf(context)
+        const status = await decision?.configFault?.({})
         if (status?.fault?.message) {
           recordAudit("config", status.fault)
           showConfigFault(status.fault.message)
@@ -363,7 +365,7 @@ export default {
     }
     const connectStatus = async (): Promise<void> => {
       stopStatusEvents?.()
-      const sub = await subscribeJevEvents(context, statusHandlers)
+      const sub = await subscribeDecisionEvents(context, statusHandlers)
       stopStatusEvents = sub.dispose
       rpcEventsActive = sub.active
       await refreshConfigFault()
@@ -381,9 +383,9 @@ export default {
 
     const unlisten = context.data.on("session.synthetic", (event) => {
       const text = typeof event?.text === "string" ? event.text : ""
-      if (text.startsWith(JEV_CONFIG_ERROR_MARK)) {
+      if (text.startsWith(DECISION_CONFIG_ERROR_MARK)) {
         // Dedupe against the event/RPC replay: one config toast per message.
-        const message = text.slice(JEV_CONFIG_ERROR_MARK.length)
+        const message = text.slice(DECISION_CONFIG_ERROR_MARK.length)
         recordAudit("config", { message })
         showConfigFault(message)
         return
@@ -398,17 +400,17 @@ export default {
         }
         return
       }
-      if (!text.startsWith(JEVS_ERROR_MARK)) return
+      if (!text.startsWith(DECISIONS_ERROR_MARK)) return
       // The event already toasted this failure on hosts that emit it.
       if (rpcEventsActive) return
-      const message = text.slice(JEVS_ERROR_MARK.length)
+      const message = text.slice(DECISIONS_ERROR_MARK.length)
       recordAudit("error", {
         message,
         ...(typeof event?.sessionID === "string" ? { sessionID: event.sessionID } : {}),
       })
       if (!shouldToast("error", "error")) return
       context.ui.toast.show({
-        title: "jev",
+        title: "decision",
         message,
         variant: "error",
         duration: 10_000,
@@ -418,7 +420,7 @@ export default {
     cleanups.push(unlisten)
 
     // -- status panel: one read-only snapshot of the plugin --
-    // The snapshot itself comes from the server half (jev-config rpc.status):
+    // The snapshot itself comes from the server half (decision-config rpc.status):
     // deployment health, picker candidates, enabled features, both routing
     // pools. tui.ts owns the fetch and writes the durable store;
     // status-panel.tsx renders it and asks for a refresh through
@@ -431,7 +433,7 @@ export default {
       statusPanelLoaded = true
     } catch (err) {
       statusPanelError = String((err as Error)?.message ?? err)
-      console.log(`[jev] tui: status panel unavailable: ${statusPanelError}`)
+      console.log(`[decision] tui: status panel unavailable: ${statusPanelError}`)
     }
 
     const statusStore = context.storage.store<StatusStore>(STATUS_STORE_KEY, {
@@ -443,7 +445,7 @@ export default {
       } catch {}
     }
 
-    // The jev-config subclient, built once (the descriptor construction
+    // The decision-config subclient, built once (the descriptor construction
     // resolves @opencode/plugin/rpc when the host has it; failure degrades to
     // undefined and the commands toast the remedy).
     let cachedRpc: any | undefined
@@ -451,7 +453,7 @@ export default {
     const rpcOf = async (): Promise<any | undefined> => {
       if (!rpcChecked) {
         rpcChecked = true
-        cachedRpc = await jevRpcClientOf(context)
+        cachedRpc = await decisionRpcClientOf(context)
       }
       return cachedRpc
     }
@@ -476,17 +478,17 @@ export default {
         draft.error = undefined
       })
       try {
-        const jev = await rpcOf()
-        if (!jev?.status) {
+        const decision = await rpcOf()
+        if (!decision?.status) {
           writeStatus((draft) => {
             draft.fetching = false
             draft.error =
-              "status unavailable - this host has no jev-config rpc; restart OpenCode on a current version"
+              "status unavailable - this host has no decision-config rpc; restart OpenCode on a current version"
           })
           return
         }
         const sessionID = currentSessionID()
-        const snapshot = await jev.status(sessionID ? { sessionID } : {})
+        const snapshot = await decision.status(sessionID ? { sessionID } : {})
         writeStatus((draft) => {
           draft.status = snapshot ?? null
           draft.at = Date.now()
@@ -518,25 +520,25 @@ export default {
       auditPanelLoaded = true
     } catch (err) {
       auditPanelError = String((err as Error)?.message ?? err)
-      console.log(`[jev] tui: audit panel unavailable: ${auditPanelError}`)
+      console.log(`[decision] tui: audit panel unavailable: ${auditPanelError}`)
     }
 
-    // /jev-audit: open the event log. Always registered, so the command exists
+    // /decision-audit: open the event log. Always registered, so the command exists
     // even if the TSX panel failed to load (it then toasts why).
     const unlayer = context.keymap.layer(() => ({
       mode: "global",
       commands: [
          {
-          id: "jev.audit",
-          title: "Jev event audit",
-          description: "Open the Jev RPC event log (screen, errors, config, scrub, approvals)",
-          group: "jev",
+          id: "decision.audit",
+          title: "Decision event audit",
+          description: "Open the Decision RPC event log (screen, errors, config, scrub, approvals)",
+          group: "decision",
           palette: true,
-          slash: { name: "jev-audit" },
+          slash: { name: "decision-audit" },
           run: () => {
             if (!auditPanelLoaded) {
               context.ui.toast.show({
-                title: "jev",
+                title: "decision",
                 message: auditPanelError
                   ? `audit panel unavailable: ${auditPanelError}`
                   : "audit panel unavailable - check the TUI log for the load error",
@@ -546,28 +548,28 @@ export default {
               return
             }
             const current = context.ui.panel?.current?.()
-            if (current?.name === "jev-audit") {
+            if (current?.name === "decision-audit") {
               context.ui.panel.close?.()
               return
             }
             auditView[1]((draft) => {
               draft.selected = undefined
             })
-            context.ui.panel.open("jev-audit")
+            context.ui.panel.open("decision-audit")
           },
         },
         {
-          id: "jev.status",
-          title: "Jev plugin status",
+          id: "decision.status",
+          title: "Decision plugin status",
           description:
             "Open the status panel: decision model, session routing and agent, candidates, routing pools, deployment health and credentials, enabled features, recent event severity",
-          group: "jev",
+          group: "decision",
           palette: true,
-          slash: { name: "jev-status" },
+          slash: { name: "decision-status" },
           run: () => {
             if (!statusPanelLoaded) {
               context.ui.toast.show({
-                title: "jev",
+                title: "decision",
                 message: statusPanelError
                   ? `status panel unavailable: ${statusPanelError}`
                   : "status panel unavailable - check the TUI log for the load error",
@@ -577,27 +579,27 @@ export default {
               return
             }
             const current = context.ui.panel?.current?.()
-            if (current?.name === "jev-status") {
+            if (current?.name === "decision-status") {
               context.ui.panel.close?.()
               return
             }
             // Fetch before opening so the panel never flashes "no snapshot".
             void refreshStatus()
-            context.ui.panel.open("jev-status")
+            context.ui.panel.open("decision-status")
           },
         },
         {
-          id: "jev.model",
+          id: "decision.model",
           title: "Switch decision model",
           description:
             "Pin the decision model for this session; every pick is verified against the deployment first. Opens the model picker directly, like /models.",
-          group: "jev",
+          group: "decision",
           palette: true,
           // No arguments: pressing enter on the autocomplete runs this
           // immediately (the host only keeps argument commands in the prompt),
-          // and it deletes the typed "/jev-models" token first, so one enter
+          // and it deletes the typed "/decision-models" token first, so one enter
           // opens the picker - like the built-in /models.
-          slash: { name: "jev-models" },
+          slash: { name: "decision-models" },
           run: (input?: unknown) => {
             // Hosts pass the trailing text as a string, an object shape, or
             // nothing (palette); all degrade to the dialog.
@@ -620,14 +622,14 @@ export default {
     cleanups.push(unlayer)
 
     // -- prompt footer markers --
-    // "(auto)" (the routing entry marker) plus "(jev:<model>)" (the active
-    // decision model, src/footer-jev-model.tsx). Failure of one
+    // "(auto)" (the routing entry marker) plus "(decision:<model>)" (the active
+    // decision model, src/footer-decision-model.tsx). Failure of one
     // marker module never hides the other.
     try {
       const markerCleanup = await footerMarker.setup(context)
       cleanups.push(markerCleanup)
     } catch (err) {
-      console.log(`[jev] tui: footer marker unavailable: ${String((err as Error)?.message ?? err)}`)
+      console.log(`[decision] tui: footer marker unavailable: ${String((err as Error)?.message ?? err)}`)
     }
     // Also the picker's current-session source: the footer slot carries the
     // session id of the session on screen, which command runs do not receive.
@@ -635,59 +637,59 @@ export default {
       const modelCleanup = await footerModel.setup(context)
       cleanups.push(modelCleanup)
     } catch (err) {
-      console.log(`[jev] tui: footer model marker unavailable: ${String((err as Error)?.message ?? err)}`)
+      console.log(`[decision] tui: footer model marker unavailable: ${String((err as Error)?.message ?? err)}`)
     }
 
-    // -- /jev-models: switch this session's decision model --
+    // -- /decision-models: switch this session's decision model --
     //
     // Session-scoped like the native /models pick: it pins which decision
-    // model jev's judged calls use in THIS session only, riding over the
-    // configured chain (plugin "model" option / JEV_MODEL). Every pick is
+    // model decision's judged calls use in THIS session only, riding over the
+    // configured chain (plugin "model" option / DECISION_MODEL). Every pick is
     // verified against the deployment by the server half (same ping the init
     // check runs) before it sticks; the picker's ctrl+r action clears the
     // pin. The footer marker updates instantly, so the model that actually
     // judges is always visible at the prompt.
-    const labelStore = context.storage.store(JEV_MODEL_STORE_KEY, {
-      initial: { sessions: {} } as JevModelStore,
+    const labelStore = context.storage.store(DECISION_MODEL_STORE_KEY, {
+      initial: { sessions: {} } as DecisionModelStore,
     })
     // The picker's favorites (the dialog's ctrl+f action): one shared list of
     // picker refs, durable and synced across TUI instances like the labels.
-    const favoritesStore = context.storage.store(JEV_FAVORITES_STORE_KEY, {
-      initial: { favorites: [] } as JevFavoritesStore,
+    const favoritesStore = context.storage.store(DECISION_FAVORITES_STORE_KEY, {
+      initial: { favorites: [] } as DecisionFavoritesStore,
     })
     // The Recent section of the picker: the last few successful pins, newest
     // first. Shared like favorites so every TUI instance sees the same order.
-    const recentStore = context.storage.store(JEV_RECENT_STORE_KEY, {
-      initial: { ids: [] } as JevRecentStore,
+    const recentStore = context.storage.store(DECISION_RECENT_STORE_KEY, {
+      initial: { ids: [] } as DecisionRecentStore,
     })
     // Mirrors the pin into the footer label store; "" marks "no pin, shows
     // the chain model" so the slot never has to re-ask the server for it.
     const writeLabel = (sessionID: string, model: string): void => {
       try {
-        labelStore[1]?.((draft: JevModelStore) => {
+        labelStore[1]?.((draft: DecisionModelStore) => {
           draft.sessions = { ...(draft.sessions ?? {}), [sessionID]: model }
         })
       } catch {}
     }
 
     const toastOf = (message: string, variant: ToastOptions["variant"] = "info", duration = 8_000): void => {
-      context.ui.toast.show({ title: "jev models", message, variant, duration })
+      context.ui.toast.show({ title: "decision models", message, variant, duration })
     }
     const RPC_REMEDY =
-      "/jev-models needs a newer OpenCode (plugin rpc unavailable) - set the jev plugin's model option or JEV_MODEL instead"
+      "/decision-models needs a newer OpenCode (plugin rpc unavailable) - set the plugin's model option or DECISION_MODEL instead"
 
-    const applyPick = async (jev: any, sessionID: string, model: string): Promise<void> => {
+    const applyPick = async (decision: any, sessionID: string, model: string): Promise<void> => {
       try {
-        const res = await jev.set({ sessionID, model })
+        const res = await decision.set({ sessionID, model })
         if (res?.ok) {
           writeLabel(sessionID, model)
           try {
-            recentStore[1]?.((draft: JevRecentStore) => {
+            recentStore[1]?.((draft: DecisionRecentStore) => {
               const rest = (draft.ids ?? []).filter((id) => id !== model)
               draft.ids = [model, ...rest].slice(0, 8)
             })
           } catch {}
-          toastOf(`Decision model for this session: ${jevModelTag(model)}`, "success")
+          toastOf(`Decision model for this session: ${decisionModelTag(model)}`, "success")
         } else {
           toastOf(`${model}: ${res?.message ?? "unavailable - kept the previous model"}`, "error", 15_000)
         }
@@ -696,9 +698,9 @@ export default {
       }
     }
 
-    const resetPin = async (jev: any, sessionID: string): Promise<void> => {
+    const resetPin = async (decision: any, sessionID: string): Promise<void> => {
       try {
-        const res = await jev.reset({ sessionID })
+        const res = await decision.reset({ sessionID })
         if (res?.ok) {
           writeLabel(sessionID, "")
           toastOf("Decision model cleared - this session rides the configured chain again", "success")
@@ -716,24 +718,24 @@ export default {
       if (pickerBusy) return
       pickerBusy = true
       try {
-        const jev = await rpcOf()
-        if (!jev?.set || !jev?.reset || !jev?.describe) {
+        const decision = await rpcOf()
+        if (!decision?.set || !decision?.reset || !decision?.describe) {
           toastOf(RPC_REMEDY, "warning", 20_000)
           return
         }
         const sessionID = currentSessionID()
         if (!sessionID) {
-          toastOf("no active session - /jev-models pins the decision model per session", "warning", 12_000)
+          toastOf("no active session - /decision-models pins the decision model per session", "warning", 12_000)
           return
         }
         const argTrim = String(arg ?? "").trim()
         if (PICK_RESET_ARG.test(argTrim)) {
-          await resetPin(jev, sessionID)
+          await resetPin(decision, sessionID)
           return
         }
         if (argTrim) {
           // Direct pick by id, for when the dialog is unavailable or scripting.
-          await applyPick(jev, sessionID, argTrim)
+          await applyPick(decision, sessionID, argTrim)
           return
         }
         const dialog: any = (context as any).ui?.dialog
@@ -743,12 +745,12 @@ export default {
           toastOf("picker dialog unavailable - a newer OpenCode with the dialog show or select surface is needed to pick a model", "warning", 15_000)
           return
         }
-        const info = await jev.describe({ sessionID })
+        const info = await decision.describe({ sessionID })
         const models = (Array.isArray(info?.models) ? info.models : []).filter(
           (m: any) => m && typeof m.id === "string" && m.id.trim() !== "",
         )
         if (models.length === 0) {
-          toastOf('no candidate models - configure the jev plugin\'s "models" option', "warning", 10_000)
+          toastOf('no candidate models - configure the plugin\'s "models" option', "warning", 10_000)
           return
         }
         const pick = typeof info?.pick === "string" ? info.pick : ""
@@ -783,11 +785,11 @@ export default {
               activeGutter: surface?.text?.formfield?.focused ?? theme?.text?.formfield?.focused,
               footerBackground: surface?.background?.raised?.high ?? theme?.background?.raised?.high,
             },
-            onReset: () => resetPin(jev, sessionID),
+            onReset: () => resetPin(decision, sessionID),
             onToast: (message, variant) => toastOf(message, variant ?? "info"),
           })
           if (!picked || !models.some((m: any) => m.id === picked)) return
-          await applyPick(jev, sessionID, picked)
+          await applyPick(decision, sessionID, picked)
           return
         }
         // Favorites snapshot at open: like the built-in /models picker,
@@ -821,7 +823,7 @@ export default {
               if (typeof id !== "string" || id === "") return
               const adding = !liveFavorites.has(id)
               try {
-                await favoritesStore[1]?.((draft: JevFavoritesStore) => {
+                await favoritesStore[1]?.((draft: DecisionFavoritesStore) => {
                   draft.favorites = toggleFavoriteRef(draft.favorites ?? [], id)
                 })
               } catch {
@@ -831,7 +833,7 @@ export default {
               if (adding) liveFavorites.add(id)
               else liveFavorites.delete(id)
               toastOf(
-                `${adding ? "Starred" : "Unstarred"} ${titleOf.get(id) ?? id} - reopen /jev-models to see the change`,
+                `${adding ? "Starred" : "Unstarred"} ${titleOf.get(id) ?? id} - reopen /decision-models to see the change`,
                 "success",
                 5_000,
               )
@@ -845,7 +847,7 @@ export default {
                   side: "right" as const,
                   selection: "none" as const,
                   onTrigger: async () => {
-                    await resetPin(jev, sessionID)
+                    await resetPin(decision, sessionID)
                     dialog.clear?.()
                   },
                 },
@@ -905,9 +907,9 @@ export default {
         })
         if (!picked) return
         if (!models.some((m: any) => m.id === picked)) return
-        await applyPick(jev, sessionID, picked)
+        await applyPick(decision, sessionID, picked)
       } catch (err) {
-        toastOf(`[jev-models] ${String((err as Error)?.message ?? err)}`, "error", 15_000)
+        toastOf(`[decision-models] ${String((err as Error)?.message ?? err)}`, "error", 15_000)
       } finally {
         pickerBusy = false
       }

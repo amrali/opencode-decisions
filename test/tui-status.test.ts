@@ -8,7 +8,7 @@ const sessionHolder = { current: undefined as string | undefined }
 const noopModule = { default: { id: "stub", setup: async () => async () => {} } }
 mock.module("../src/audit-panel.tsx", () => noopModule)
 mock.module("../src/footer-marker.tsx", () => noopModule)
-mock.module("../src/footer-jev-model.tsx", () => ({
+mock.module("../src/footer-decision-model.tsx", () => ({
   default: { id: "stub.model", setup: async () => async () => {} },
   sessionHolder,
 }))
@@ -106,12 +106,12 @@ async function setupCommand(overrides: Parameters<typeof makeContext>[0]) {
   const parts = makeContext(overrides)
   const tui = (await import("../src/tui.ts")).default
   parts.context.cleanup = await tui.setup(parts.context)
-  const command = parts.context.__commands.find((c: any) => c.id === "jev.status")
+  const command = parts.context.__commands.find((c: any) => c.id === "decision.status")
   expect(command).toBeDefined()
   return { ...parts, command }
 }
 
-describe("/jev-status", () => {
+describe("/decision-status", () => {
   test("fetches a snapshot for the current session and opens the panel", async () => {
     const harness = await setupCommand({})
     sessionHolder.current = "s1"
@@ -123,7 +123,7 @@ describe("/jev-status", () => {
     expect(store.error).toBeUndefined()
     expect(store.fetching).toBe(false)
     expect(store.at).toBeGreaterThan(0)
-    expect(harness.opened).toEqual(["jev-status"])
+    expect(harness.opened).toEqual(["decision-status"])
     await harness.context.cleanup()
   })
 
@@ -144,7 +144,7 @@ describe("/jev-status", () => {
     harness.command.run()
     await flush(2)
     expect(harness.closedCount()).toBe(1)
-    expect(harness.opened).toEqual(["jev-status"])
+    expect(harness.opened).toEqual(["decision-status"])
     await harness.context.cleanup()
   })
 
@@ -160,7 +160,7 @@ describe("/jev-status", () => {
     const store = harness.stores.get(STATUS_STORE_KEY)!.value as StatusStore
     expect(store.error).toBe("rpc exploded")
     expect(store.status).toBeNull()
-    expect(harness.opened).toEqual(["jev-status"])
+    expect(harness.opened).toEqual(["decision-status"])
     await harness.context.cleanup()
   })
 
@@ -172,7 +172,7 @@ describe("/jev-status", () => {
     const store = harness.stores.get(STATUS_STORE_KEY)!.value as StatusStore
     expect(store.error).toContain("status unavailable")
     expect(harness.toasts).toEqual([])
-    expect(harness.opened).toEqual(["jev-status"])
+    expect(harness.opened).toEqual(["decision-status"])
     await harness.context.cleanup()
   })
 

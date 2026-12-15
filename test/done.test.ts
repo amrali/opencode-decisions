@@ -77,10 +77,10 @@ describe("doneTranscript", () => {
     const afterNotice = doneTranscript([
       row("user ask"),
       row("assistant reply"),
-      row("[jev-done-check] p(complete)=0.30 → likely INCOMPLETE"),
+      row("[decision-done-check] p(complete)=0.30 → likely INCOMPLETE"),
     ])
     expect(plain.hash).toBe(afterNotice.hash)
-    expect(afterNotice.text).not.toContain("[jev-done-check]")
+    expect(afterNotice.text).not.toContain("[decision-done-check]")
   })
 
   test("loop is true on a run of identical rows, false otherwise", () => {
@@ -92,10 +92,10 @@ describe("doneTranscript", () => {
     // own notices are removed before run detection, so a run interrupted
     // only by a notice still counts (the notice cannot mask a loop)
     expect(
-      doneTranscript([row("same"), row("same"), row("[jev-done-check] nudge"), row("same")]).loop,
+      doneTranscript([row("same"), row("same"), row("[decision-done-check] nudge"), row("same")]).loop,
     ).toBe(true)
     expect(
-      doneTranscript([row("same"), row("same"), row("[jev-done-check] nudge"), row("other")]).loop,
+      doneTranscript([row("same"), row("same"), row("[decision-done-check] nudge"), row("other")]).loop,
     ).toBe(false)
   })
 
@@ -113,7 +113,7 @@ describe("userRowCount + doneCheckStandDown", () => {
     const messages = [
       userRow("fix it"),
       assistantRow("done"),
-      row("[jev-done-check] p(complete)=0.20 → likely INCOMPLETE"),
+      row("[decision-done-check] p(complete)=0.20 → likely INCOMPLETE"),
       assistantRow("Holding - no change."),
       row("noop row without role"),
     ]
@@ -156,7 +156,7 @@ const flatOtherUser = { ...flatUser, id: "msg_u2", text: "second ask" }
 const flatSynthetic = {
   id: "msg_s1",
   time: { created: 2 },
-  text: "[jev-done-check] p(complete)=0.13 → likely INCOMPLETE - do not silently stop: continue the remaining work or list it for the user",
+  text: "[decision-done-check] p(complete)=0.13 → likely INCOMPLETE - do not silently stop: continue the remaining work or list it for the user",
   type: "synthetic",
 }
 const flatAssistant = {
@@ -229,7 +229,7 @@ describe("userRowCount + doneCheckStandDown on flat v2 rows", () => {
     const plain = doneTranscript([flatUser, flatAssistant])
     const after = doneTranscript([flatUser, flatAssistant, flatSynthetic])
     expect(plain.hash).toBe(after.hash)
-    expect(after.text).not.toContain("[jev-done-check]")
+    expect(after.text).not.toContain("[decision-done-check]")
   })
 
   test("the nudge loop cannot restart without a new user message (the live failure)", () => {
@@ -281,7 +281,7 @@ describe("awaitingUserInput", () => {
       awaitingUserInput([
         userRow("fix it"),
         assistantRow("Which one should I pick?"),
-        row("[jev-done-check] p(complete)=0.15 → likely INCOMPLETE"),
+        row("[decision-done-check] p(complete)=0.15 → likely INCOMPLETE"),
       ]),
     ).toBe(true)
   })

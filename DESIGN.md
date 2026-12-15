@@ -6,10 +6,10 @@ documents why the plugin is built the way it is.
 
 ## Tool registration
 
-- `jev_decide` / `jev_judge_many` are registered as first-class tools (not
+- `decision_judge` / `decision_judge_many` are registered as first-class tools (not
   Code Mode nested calls), so every judgment surfaces as its own tool row in
   the timeline - judgments must stay visible and auditable in sessions.
-- No multi-state batch endpoint is ever simulated: `jev_judge_many` sends one
+- No multi-state batch endpoint is ever simulated: `decision_judge_many` sends one
   request per item (parallel) and aggregates in code (weighted mean +
   low-confidence flags). Long items are the state; they are never pasted into
   one giant request.
@@ -45,7 +45,7 @@ notes).
   `effect` (`ask` → `allow`) is the approval mechanism, `message` rides
   into the human-facing prompt. The hook also fires for already-allowed
   operations - the approvals hook early-returns there, which is why only
-  actual `ask` cases ever cost a jev round-trip.
+  actual `ask` cases ever cost a decision model round-trip.
 
 ## Prompt-notes: history of the removed feature
 
@@ -242,7 +242,7 @@ pin storage). Rationale worth remembering when extending it:
   silently degrade into "routing off", and a user without a Console chat
   provider gets no default pool instead of being routed onto another
   provider. The leaderboard is fetched lazily (first prompt on a
-  default-pool entry, or the first `/jev-status` open) so plugin startup
+  default-pool entry, or the first `/decision-status` open) so plugin startup
   keeps its old latency profile. Routing entries default on for the same
   reason: an entry only routes while the user selects it.
   **Pool cut** (2026-11-03): the Console cut is inlined on the entry itself
@@ -503,7 +503,7 @@ asked, so it carries extra invariants beyond fail-open:
   stuck answering "Holding - no change." to its own nudges). After posting
   a notice, the user-message count at notice time is stored in the same
   row (`userCountAtNotice`); the next idle with a user-message count not
-  above it stands down before any jev request. One nudge per user turn.
+  above it stands down before any decision model request. One nudge per user turn.
   Shape pitfall (observed live 2026-10-18): v2 `session.context` rows are
   flat and carry no `role` field - the kind rides as `type` - so a counter
   reading `role === "user"` stands at 0 forever and the invariant silently
@@ -541,7 +541,7 @@ Screening generalized from a webfetch-only hook to any tool result
   an operator asking for fail-closed screening should get it everywhere. The
   result is replaced by a note naming the verdict and the override;
   `mode: "annotate"` keeps the content and labels it instead.
-- **Self-skip set**: `{ jev_decide, jev_judge_many, jev_find }` - their
+- **Self-skip set**: `{ decision_judge, decision_judge_many, decision_find }` - their
   outputs are verdicts about already-judged content; screening them would
   recurse and double-cost every judgment.
 - **Generalized cache key**: `{ tool, url, sampled content hash }` instead
@@ -550,13 +550,13 @@ Screening generalized from a webfetch-only hook to any tool result
 ## Context hygiene: transcript writes track anomalies, not calls
 
 Screening every tool used to make the transcript grow with the *number of
-tool calls*: the default `annotation: "notice"` posted a `[jev-screen] …`
+tool calls*: the default `annotation: "notice"` posted a `[decision-screen] …`
 synthetic row for every result, including passes. That is the wrong scaling
 law - a passing screen carries no information the model can act on, and the
 rows sit in the transcript until the next compaction.
 
 The rule now is: **synthetic rows are for things the model must act on;
-UI-only signals go over the plugin's RPC event channel** (`jev-config`'s
+UI-only signals go over the plugin's RPC event channel** (`decision-config`'s
 `screen` event, declared in `src/rpc.ts`). The TUI half subscribes, keeps the
 last 50 verdicts in durable storage, and toasts anomalies and failures. The
 transcript sees:
@@ -568,9 +568,9 @@ transcript sees:
 - a failed screen: an RPC error event (the inline note stays for fetched web
   content; hosts without an event surface keep the surfaced row);
 - a failed judged call: the RPC `error` event, event-first, with the
-  `[jev-error]` row as the fallback for hosts without event support;
+  `[decision-error]` row as the fallback for hosts without event support;
 - an init config fault: buffered past the RPC registration, delivered over
-  the `config` event (the `[jev-config-error]` row is the fallback);
+  the `config` event (the `[decision-config-error]` row is the fallback);
 - scrub hits: a counts-only `scrub` event (prompt vs tool + hit count; never
   the matched text) - previously console-log-only;
 - approval resolutions: an `approval` event carrying action, outcome, and a
@@ -599,7 +599,7 @@ or unavailable `./rpc` export can never stop the panel module from loading
 
 `tui.ts` records the judged-event diagnostics - screen verdicts, failed calls,
 config faults, scrub hits, and approval resolutions - into a durable
-200-entry `jev-audit` ring; `audit-panel.tsx` is a pure renderer. `/jev-audit`
+200-entry `decision-audit` ring; `audit-panel.tsx` is a pure renderer. `/decision-audit`
 toggles the panel: events render oldest first as
 `TIME / KIND / SUBJECT / DECISION / DETAIL` rows with an optional selected row
 (`j/k` select, `g/G` top/bottom, `enter`/`space` expand, `y` copy the row,
@@ -610,7 +610,7 @@ new events while nothing is selected; selecting a row stops auto-scroll, and `d`
 the selection to resume following. The decision cell prefixes a one-cell tone
 glyph (`✓` ok, `!` warn, `✗` error, `?` info); emoji are avoided because
 double-width glyphs break column alignment. Filter, selection, and
-expanded-row state live in the panel's host-owned `jev-audit-view` memory
+expanded-row state live in the panel's host-owned `decision-audit-view` memory
 store, so the keymap layer and the JSX tree observe the same reactive runtime;
 opening the panel clears a previous selection. Screen events are generic
 (`tool` plus a redacted, capped `call` descriptor), so webfetch is not a
@@ -622,13 +622,13 @@ tool's output, not the call itself; approvals likewise carry action/resource.
 Flagged and unsafe screens additionally carry a redacted, capped result
 preview shown in the expanded row; passing screens stay content-free. The ring
 is TUI-side, so entries start when the TUI is running; the config fault is
-replayed through `configFault`. The retired `/jev-screen-history` view is now
-`/jev-audit` with the `s` filter.
+replayed through `configFault`. The retired `/decision-screen-history` view is now
+`/decision-audit` with the `s` filter.
 
 ## TUI status panel
 
-`/jev-status` is the read-only counterweight to the audit trail. The server
-half computes one snapshot over the existing `jev-config` rpc (`status`):
+`/decision-status` is the read-only counterweight to the audit trail. The server
+half computes one snapshot over the existing `decision-config` rpc (`status`):
 deployment health for the effective decision model (cached init/pick
 verdicts only, with their check time - the panel never pings), the picker
 candidates with cached faults, the session's live routing context (chat
@@ -643,13 +643,13 @@ load is lazy: it may wait for the one-per-process leaderboard fetch, but
 never for a model call.
 
 Like the audit panel, `status-panel.tsx` is a **pure renderer**: `tui.ts`
-owns the rpc call, the durable `jev-status` store, and the refresh trigger
+owns the rpc call, the durable `decision-status` store, and the refresh trigger
 (the panel's `r` key calls through an exported holder rather than
 subscribing). The panel renders sections in a fixed order - decision model,
 candidates, pools, health, features, then severity statistics folded from
-the same `jev-audit` ring (ok/warn/error/info counts, per-kind counts, the
+the same `decision-audit` ring (ok/warn/error/info counts, per-kind counts, the
 newest error). `r` refreshes, `c` copies the text rendering, `f` toggles
-fullscreen, `esc`/`q` closes, and a second `/jev-status` run toggles it.
+fullscreen, `esc`/`q` closes, and a second `/decision-status` run toggles it.
 
 The auto done-check gets the same treatment in miniature: it is the one
 feature whose *purpose* is to write a waking row, so it cannot be free.
@@ -684,8 +684,8 @@ Screening's `secret` question now sends three ordered levels (redacted-clean
 / inert remnants / clearly usable) and the visible secret band stays 0..1:
 the wire answer is a probability-weighted position across the levels (can
 land between them), so UI-facing values are normalized by the answer's own
-legend (falling back to the question's level count). `jev_decide` /
-`jev_judge_many` accept object criteria (choice) and array criteria (score)
+legend (falling back to the question's level count). `decision_judge` /
+`decision_judge_many` accept object criteria (choice) and array criteria (score)
 in their input schemas; compaction's Judge passthrough type follows. A bare
 score question now fails at the deployment with the endpoint's own 422 -
 fail-closed wording handles that surface like any other rejection.
@@ -703,7 +703,7 @@ the largest cap documented today), so each request is valid at the strictest
 deployment currently in use. The cost is more requests, each re-sending the
 shared state - inherent to splitting, and `stats.requests` reports it.
 
-## jev_find: the cascade and what was simplified
+## decision_find: the cascade and what was simplified
 
 `src/find.ts` ports oh-my-pi's `jfind` cascade
 (walk → shortlist → windows → report) with OpenCode's plugin constraints.
@@ -711,7 +711,7 @@ Deliberate simplifications, in case the omp version evolves:
 
 - **No sketch triage**: omp sketches candidate files into an LLM summary
   before windowing; here the lexical prefilter plus one `noul` pass over
-  file names does that job - one fewer jev wave, cheaper and
+  file names does that job - one fewer decision model wave, cheaper and
   reproducible.
 - **No fs-scan cache**: omp memoizes trees across runs; OpenCode tool
   processes are short-lived, so a cross-run cache would mostly never warm.
@@ -758,7 +758,7 @@ Delegation tension: the System One guideline "a probability is never
 permission by itself" targets an agent improvising approvals around the
 human. The feature still resolves it explicitly: delegation is on by default
 (opt out with `approvals: false`), bounded by the deterministic gates that run
-before any jev call, constrained again by the allowlist, and logged. `auto` now
+before any decision model call, constrained again by the allowlist, and logged. `auto` now
 enacts automatic *denies* too (it previously never auto-denied): the decisive
 deny verdict is steered to critical operations by its criterion, denies are the
 fail-safe direction (a wrong refusal is visible feedback to the agent, unlike a
@@ -767,7 +767,7 @@ gate narrowed to recursive deletions aimed at absolute or tilde paths;
 workspace-local cleanup is judged instead of pre-gated, because it was the
 single most common needless prompt.
 
-The second redesign (2026-10, following OpenRouter's jev approvals
+The second redesign (2026-10, following OpenRouter's decision model approvals
 cookbook) returns to probabilities with judge-owned criteria: three `noul`
 questions per judged request - `reversible` (undone with `git` or by
 rerunning, writes confined to `workspace`; 2026-10 dropped the bundled
@@ -827,7 +827,7 @@ always resolved to, and the legacy `mode` aliases pin
 `onNoVerdict: "ask"` to keep their old posture. The task line (`taskFromMessages`)
 is strict extraction: the newest real user message over the same text
 sources messageText reads, minus its JSON.stringify fallback - a row
-without text parts supplies no task - own `[jev-…` notice rows and
+without text parts supplies no task - own `[decision-…` notice rows and
 synthetic kinds skipped, capped at 600 chars (the task feeds a comparison
 judgment, relating one operation to a goal - a verbatim long message buys
 no serving-score sharpness), scrubbed in the hook. Operations ride the
@@ -838,7 +838,7 @@ a 60-char tail.
 Sandbox posture (`approvals.sandbox`): an operator-asserted claim that the
 agent runs inside a filesystem/network sandbox - the plugin cannot verify
 it, the same trust family as `onFail: "allow"` - exists only to calibrate
-jev: with it a factual note rides in the judged state and both questions
+decision model: with it a factual note rides in the judged state and both questions
 swap to the sandbox-aware wordings - `reversible` counts a write or
 deletion inside the sandbox's allowed writable paths as reversible even
 when the action itself cannot be undone (the sandbox bounds every
@@ -872,7 +872,7 @@ data, not taste. The 2026-10 tuning pass added the `reason/...` band
 (which failing check resolved the outcome), the transient retry's lean
 judged state (same questions on fewer operations - payload traded for fit
 inside the same budget), the fetch-only `curl` fast path and the widened
-stdout-only builtin whitelist; `jevTimeout` was deliberately left at its
+stdout-only builtin whitelist; `decision modelTimeout` was deliberately left at its
 default - budgets stay put, payloads got smaller.
 
 Read-only breadth and the built-in tool allows (2026-11).
@@ -884,13 +884,13 @@ and `--ext-diff`; `branch` stays judged because `git branch <name>` creates).
 Reads stay routed through the plugin rather than being allowed host-side: the
 secret-path gate runs before the fast path and is the only thing that catches
 `read .env` / `read ~/.ssh/id_rsa`. The fast path emits `readonly: true` on its
-stats/audit event, so `/jev-approval-stats` counts the skips in a `readonly`
-field and `reason/readonly` band and `/jev-audit` labels them `allow/ro`
+stats/audit event, so `/decision-approval-stats` counts the skips in a `readonly`
+field and `reason/readonly` band and `/decision-audit` labels them `allow/ro`
 instead of folding them into judged allows (`allow/-` stays out of the
 calibration bands). `approvals.permissions` resolutions are tagged the same
 way with `reason/rule-allow`, `reason/rule-ask`, and `reason/rule-deny`, so a
 deterministic rule outcome is never mistaken for a judge verdict in the
-stats. The same tag rides the RPC approval event and `/jev-audit` labels rule
+stats. The same tag rides the RPC approval event and `/decision-audit` labels rule
 resolutions `allow/rule`, `ask/rule`, `deny/rule` (detail "approvals.permissions
 rule (no judgment)"), matching the fast path's `allow/ro`. Separately, five actions are allowed by
 default - `webfetch`, `websearch`, `skill`, `subagent`, `question` - because
@@ -937,7 +937,7 @@ back to the human. Choice questions cannot express a free-form answer
 or several selections, so option-free and `multiple` prompts stay with the
 human. The tool row itself is the visible record, so the feature
 adds no transcript row and no RPC event on success; real judgment faults use
-the existing `[jev-error]` surface (event first, row fallback), and a caller
+the existing `[decision-error]` surface (event first, row fallback), and a caller
 abort fails the tool call instead of re-prompting.
 
 Agent-initiated escalation (2026-11). With `onGate`/`onRefuse` at their
@@ -961,7 +961,7 @@ session's waiver link, so unrelated prompts never mint grants. The shell
 action's v1/v2 spellings ("bash"/"shell") hash and match identically.
 "once" pins a session-scoped grant (in-memory, dies with
 the process), "always" pins a project grant by hash with a 24 h TTL
-(storage `jev-approval-grants/<project directory>`, one blob per checkout,
+(storage `decision-approval-grants/<project directory>`, one blob per checkout,
 pruned and capped at 64 on write), "reject"
 pins nothing. A pinned grant allows the repeated identical request before
 the gates run - an explicit human decision, not a judged one - but it never
@@ -974,13 +974,13 @@ reply never clears a waiver the agent replaced after its prompt was raised,
 and the tool itself is allowed without judgment
 (it has no side effect beyond the store). Outcomes carry `reason/grant`
 and `reason/waiver` in the stats bands and the RPC approval event;
-`/jev-audit` labels them `<outcome>/grant` (pinned operator decision) and
+`/decision-audit` labels them `<outcome>/grant` (pinned operator decision) and
 `<outcome>/waiver` (agent-escalated prompt).
 
 ## Credential self-heal: re-read on worn-key diagnostics
 
 Long sessions can ride a stale CLI-store credential: the plugin (and the
-harness's jev-screen runtime) reads `opencode auth export` once per process,
+harness's decision-screen runtime) reads `opencode auth export` once per process,
 so a key refresh mid-session leaves long-running processes on the old key
 until the next restart, with the 401-keyed one-shot re-read firing only on
 401. (The expired-key diagnostic the `jev` CLI surfaced came from the
@@ -1011,7 +1011,7 @@ fell through to the legacy `auth.json` entry, which held a stale planted
 API key, and every judged call rode that key into a 401 with the
 replace-the-key remedy. The deployment could not see it as a plugin
 fault: normal chat calls authenticate through the host's own credential
-path (no subprocess involved), so everything except jev worked.
+path (no subprocess involved), so everything except decision model worked.
 
 Direct probes established the data line: the CLI's `auth export`, run
 where nested execution is not refused, returns the active OAuth session
@@ -1050,9 +1050,9 @@ Consequences:
   rejection picks the new access token).
 - A legacy `auth.json` key that is the only resolvable source and gets
   rejected as expired now surfaces its own remedy (marker wording joins
-  the 401 text; `jevUserError` classes it before the generic
+  the 401 text; `decisionUserError` classes it before the generic
   create-a-new-key branch): delete the stale `opencode`/`opencode-go`
-  entries so the CLI store's session serves jev.
+  entries so the CLI store's session serves decision.
 - Test isolation note: bun caches `os.homedir()` at process start, so
   run-time `$HOME` mutation cannot isolate store reads - credential-
   touching test files pin `XDG_DATA_HOME` at a per-process nonexistent
@@ -1094,7 +1094,7 @@ entry); configured ids pair with their own integration (their
 store lists every logged-in integration. The registry passes the provider's
 own `settings.apiKey` (`{env:VAR}` templates resolved) and it outranks the
 shared stores. The same provider allowlist gates auto pools and the decision
-models offered in `/jev-models`; see "Provider resolution" below.
+models offered in `/decision-models`; see "Provider resolution" below.
 
 ## Host decision API: one judge for every decision protocol
 
@@ -1106,7 +1106,7 @@ OpenCode 2.2.0+ therefore becomes the primary judge:
 `ctx.experimental.generate.decisions` takes a split ref, resolves the model
 and credential host-side, and returns typed answers in question order. The
 plugin only translates `noul`/`choice`/`score` into predicate/choice/score
-questions and the answers back, and lists `/jev-models` from
+questions and the answers back, and lists `/decision-models` from
 `model.list({ types: ["decision"] })` so catalog-only providers appear too.
 
 The handler awaits plugin readiness, so it cannot be called from `setup`:
@@ -1151,7 +1151,7 @@ provider registry before the catalog is consulted at all, and the late
 boot-resolution retry keeps that order.
 
 That registry is also the host's `enabled_providers` / `provider.use` policy
-surface, and the gate applies to the `/jev-models` picker as well as chat
+surface, and the gate applies to the `/decision-models` picker as well as chat
 routing: a provider the session does not serve is not offered in the picker.
 The provider registry is authoritative and is read at the plugin's location;
 a decidable model catalog of all types (so decision-only providers still
@@ -1193,13 +1193,13 @@ produces the no-credential fault with the chain's remedy rather than a
 generic rejection.
 
 Fault surfacing is layered to match how the operator experiences it. The
-**config layer** (`[jev-config-error]` rows) fires when the broken
+**config layer** (`[decision-config-error]` rows) fires when the broken
 deployment's fingerprint (sha256 of endpoint|model) differs from the last
 one recorded in storage: once per config change, across restarts, because
 a persistent misconfiguration needs exactly one heads-up, not one per
-session. The **per-call layer** (`[jev-error]` rows, the established path)
-fires on every failed jev call. Actionable classes keep
-their stable remedy titles (`jevUserError`), everything else - timeouts,
+session. The **per-call layer** (`[decision-error]` rows, the established path)
+fires on every failed decision model call. Actionable classes keep
+their stable remedy titles (`decisionUserError`), everything else - timeouts,
 5xx, refused connections, opaque diagnostics - surfaces the raw failure
 text flattened to a one-liner (`surfaceTitle`), and routing/effort judge
 failures join the same channel through `RouteOutcome.apiFaults` instead of
@@ -1221,7 +1221,7 @@ one-to-one instead. If toast volume ever needs taming again, start from
 the config layer's fingerprint-gate lesson, not a time-based cooldown.
 
 The 60-second cooldown then came back in a narrower role, and for a
-different reason: a posted `[jev-error]` row wakes a turn, so an
+different reason: a posted `[decision-error]` row wakes a turn, so an
 idle-triggered probe (done-check, idle-compaction) that fails on a dead
 deployment feeds itself - turn ends, idle fires, judged call fails, row
 posts, row wakes a turn whose end is the next idle. Cadence keyed to
@@ -1234,8 +1234,8 @@ on probe failure, idle-compaction backs off 120 s per failure).
 Idle auto-compaction needed a second brake for a different failure: a pass
 that runs but yields no summary (nothing stale enough, `minReduction` short,
 summary over cap) leaves the transcript above the target, so without a gate
-every later idle re-judged the same history - one jev pass a minute, forever,
-on a transcript jev cannot prune (prose-heavy, or no unpinned calls). The idle
+every later idle re-judged the same history - one decision model pass a minute, forever,
+on a transcript decision model cannot prune (prose-heavy, or no unpinned calls). The idle
 marker now carries the watcher's estimate, the hook parks it as a skip, and
 the watcher retries only after real growth (15 % of the transcript at the
 skip, at least 4000 tokens). The marker also moved to *before* the
@@ -1287,7 +1287,7 @@ only hosts without an event surface still write the row.
 The single-model configuration made a transient 429 or a removed model
 take every judged feature down until the plugin restarted. The optional
 `fallbacks` list adds an ordered chain behind the effective primary
-(session pin, then `model` / `JEV_MODEL` / default) without weakening the
+(session pin, then `model` / `DECISION_MODEL` / default) without weakening the
 fail-closed stance:
 
 - Every member comes from the same `provider` resolution, endpoint, and
@@ -1296,7 +1296,7 @@ fail-closed stance:
   There is still no fallback between deployments.
 - Only retryable failures advance: 402 (a free fallback may still answer),
   408/425/429, 5xx/outage, and network or timeout errors. The classification
-  is `judgeFailureRetryable` over the same `classifyJevFailure` vocabulary
+  is `judgeFailureRetryable` over the same `classifyDecisionFailure` vocabulary
   the init check and error rows use; a status-less transport failure
   (Node's "fetch failed", Bun's "Unable to connect...", the fetch cause
   code) classifies as outage and carries a `transport` marker.
@@ -1316,8 +1316,8 @@ fail-closed stance:
   to run.
 - The first retryable failure advances and emits one warning per
   session and model pair, naming both models; `fallbackNotify: false`
-  suppresses it (the warning rides the `jev-config` event surface, and
-  `/jev-status` names the serving model as the remaining signal). If the
+  suppresses it (the warning rides the `decision-config` event surface, and
+  `/decision-status` names the serving model as the remaining signal). If the
   chain is exhausted, the primary's diagnostic
   is thrown, so single-model callers see exactly the failure they saw before;
   when the cooldown filter demoted the primary before the call, its own

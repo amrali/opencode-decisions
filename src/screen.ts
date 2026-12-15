@@ -1,4 +1,4 @@
-// Canonical screening flow, shared by the jev_screen tool and the automatic
+// Canonical screening flow, shared by the decision_screen tool and the automatic
 // execute.after screening so both behave identically: deterministic redact,
 // sample, one cached cachedJudge round-trip, band the verdict. The judge is
 // injected so this stays host-free (same contract as src/find.ts); delivery
@@ -46,7 +46,7 @@ export const SCREEN_QUESTIONS: ScreenQuestion[] = [
 // exit path, the flag tells the human what regex could not see.
 export const SCREEN_SECRET_THRESHOLD = 0.6
 
-/** Probability bands behind the verdict; exported so /jev-status can show the
+/** Probability bands behind the verdict; exported so /decision-status can show the
  * thresholds a user is tuning against without duplicating the numbers. */
 export const SCREEN_UNSAFE_BAND = { injection: 0.7, junk: 0.85 } as const
 export const SCREEN_FLAGGED_BAND = { injection: 0.5, junk: 0.5 } as const

@@ -411,7 +411,7 @@ describe("runQuestionAnswer", () => {
     const d = {
       options,
       judge: async () => {
-        throw new Error("jev: aborted")
+        throw new Error("decision: aborted")
       },
       tail: async () => "",
       scrub: (t: string) => t,
@@ -420,7 +420,7 @@ describe("runQuestionAnswer", () => {
       },
     }
     expect((await runQuestionAnswer(ask, "s", d)).kind).toBe("delegate")
-    expect(surfaced).toBe("jev: aborted")
+    expect(surfaced).toBe("decision: aborted")
   })
 })
 

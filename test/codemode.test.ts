@@ -43,7 +43,7 @@ const CATALOG = {
       name: "OpenCode",
       models: {
         "jev-1.13-free": {
-          name: "Jev Free",
+          name: "Decision Free",
           type: "decision",
           provider: { api: "https://console.test/api" },
         },
@@ -53,7 +53,7 @@ const CATALOG = {
 }
 
 async function boot(version?: string) {
-  const dir = mkdtempSync(join(tmpdir(), "jev-codemode-"))
+  const dir = mkdtempSync(join(tmpdir(), "decision-codemode-"))
   SCRATCH.push(dir)
   const dataDir = join(dir, "opencode")
   mkdirSync(dataDir, { recursive: true })
@@ -68,7 +68,7 @@ async function boot(version?: string) {
     }),
   )
   db.close()
-  pinEnv({ PATH: "", XDG_DATA_HOME: dir, JEV_MODEL: undefined, OPENCODE_BIN: "/bin/false" })
+  pinEnv({ PATH: "", XDG_DATA_HOME: dir, DECISION_MODEL: undefined, OPENCODE_BIN: "/bin/false" })
   globalThis.fetch = (async (url: any, init: any) => {
     const target = String(url)
     if (target.startsWith("https://models.dev/")) return new Response(JSON.stringify(CATALOG), { status: 200 })
@@ -111,7 +111,7 @@ async function boot(version?: string) {
     experimental: { transform },
   }
   await (plugin as any).setup(ctx)
-  return { decide: registeredTools.find((t) => t?.name === "decide"), tools: registeredTools }
+  return { decide: registeredTools.find((t) => t?.name === "judge"), tools: registeredTools }
 }
 
 describe("decide Code Mode projection", () => {
@@ -125,7 +125,7 @@ describe("decide Code Mode projection", () => {
     expect(question.properties.type.enum).toEqual([...QUESTION_TYPES])
     expect(decide.options.codemode.output.properties.answers).toBeDefined()
     // The internal guards stay out of Code Mode: their outputs are large.
-    for (const name of ["screen", "judge_many", "jev_find"]) {
+    for (const name of ["screen", "judge_many", "decision_find"]) {
       expect(tools.find((t) => t?.name === name)?.options?.codemode).toBe(false)
     }
   })

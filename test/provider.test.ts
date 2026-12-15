@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test"
 import {
-  classifyJevFailure,
+  classifyDecisionFailure,
   CONSOLE_SYSTEMONE,
   credentialChain,
   decisionProvidersFromRegistry,
@@ -12,7 +12,7 @@ import {
   deploymentFingerprint,
   findRegistryProvider,
   inlineScreenFailure,
-  jevUserError,
+  decisionUserError,
   providerInfoBaseURL,
   resolveEnvTemplate,
   resolveProviderBaseURL,
@@ -49,13 +49,13 @@ describe("decisionProvidersFromRegistry", () => {
   })
 
   test("a settings.apiKey is extracted, {env:VAR} templates resolved", () => {
-    process.env.JEV_TEMPLATE_PROBE = "resolved-key"
+    process.env.DECISION_TEMPLATE_PROBE = "resolved-key"
     try {
       expect(
         fromRegistry([
           {
             id: "local",
-            settings: { baseURL: "http://127.0.0.1:8080/v1", apiKey: "{env:JEV_TEMPLATE_PROBE}" },
+            settings: { baseURL: "http://127.0.0.1:8080/v1", apiKey: "{env:DECISION_TEMPLATE_PROBE}" },
             models: { m: { type: "decision" } },
           },
           {
@@ -65,7 +65,7 @@ describe("decisionProvidersFromRegistry", () => {
           },
           {
             id: "unset",
-            settings: { baseURL: "http://127.0.0.1:8082/v1", apiKey: "{env:JEV_TEMPLATE_UNSET_PROBE}" },
+            settings: { baseURL: "http://127.0.0.1:8082/v1", apiKey: "{env:DECISION_TEMPLATE_UNSET_PROBE}" },
             models: { m: { type: "decision" } },
           },
         ]),
@@ -75,7 +75,7 @@ describe("decisionProvidersFromRegistry", () => {
         { id: "unset", endpoint: "http://127.0.0.1:8082/v1/systemone", models: ["m"] },
       ])
     } finally {
-      delete process.env.JEV_TEMPLATE_PROBE
+      delete process.env.DECISION_TEMPLATE_PROBE
     }
   })
 
@@ -293,13 +293,13 @@ describe("credentialChain", () => {
 describe("resolveEnvTemplate", () => {
   test("a literal key passes through, {env:VAR} resolves from the environment", () => {
     expect(fromTemplate("literal-key")).toBe("literal-key")
-    process.env.JEV_TEMPLATE_PROBE = "resolved-key"
+    process.env.DECISION_TEMPLATE_PROBE = "resolved-key"
     try {
-      expect(fromTemplate("{env:JEV_TEMPLATE_PROBE}")).toBe("resolved-key")
-      expect(fromTemplate(" {env:JEV_TEMPLATE_PROBE} ")).toBe("resolved-key")
-      expect(fromTemplate("{env:JEV_TEMPLATE_UNSET_PROBE}")).toBeUndefined()
+      expect(fromTemplate("{env:DECISION_TEMPLATE_PROBE}")).toBe("resolved-key")
+      expect(fromTemplate(" {env:DECISION_TEMPLATE_PROBE} ")).toBe("resolved-key")
+      expect(fromTemplate("{env:DECISION_TEMPLATE_UNSET_PROBE}")).toBeUndefined()
     } finally {
-      delete process.env.JEV_TEMPLATE_PROBE
+      delete process.env.DECISION_TEMPLATE_PROBE
     }
   })
 
@@ -318,9 +318,9 @@ describe("console System One endpoint", () => {
   })
 })
 
-describe("classifyJevFailure", () => {
+describe("classifyDecisionFailure", () => {
   test("400 + model diagnostic classifies as model-missing", () => {
-    expect(classifyJevFailure("jev: upstream 400 - Model is unavailable")).toEqual({
+    expect(classifyDecisionFailure("decision: upstream 400 - Model is unavailable")).toEqual({
       status: 400,
       detail: "Model is unavailable",
       kind: "model",
@@ -328,29 +328,29 @@ describe("classifyJevFailure", () => {
   })
 
   test("credential, funds, gate buckets by status", () => {
-    expect(classifyJevFailure("jev: 401 - credential rejected (expired key)").kind).toBe("credential")
-    expect(classifyJevFailure("jev: 402 - insufficient funds").kind).toBe("funds")
-    expect(classifyJevFailure("jev: 403 - endpoint refused the request").kind).toBe("gate")
+    expect(classifyDecisionFailure("decision: 401 - credential rejected (expired key)").kind).toBe("credential")
+    expect(classifyDecisionFailure("decision: 402 - insufficient funds").kind).toBe("funds")
+    expect(classifyDecisionFailure("decision: 403 - endpoint refused the request").kind).toBe("gate")
   })
 
   test("the Console 422 upstream wrap is an outage, never a credential class", () => {
     expect(
-      classifyJevFailure("jev: upstream 422 - Upstream request failed: Endpoint is unavailable")
+      classifyDecisionFailure("decision: upstream 422 - Upstream request failed: Endpoint is unavailable")
         .kind,
     ).toBe("outage")
   })
 
   test("5xx and outage diagnostics classify as outage", () => {
-    expect(classifyJevFailure("jev: upstream 503 - Service Unavailable").kind).toBe("outage")
+    expect(classifyDecisionFailure("decision: upstream 503 - Service Unavailable").kind).toBe("outage")
   })
 
   test("everything else stays unknown", () => {
     // 405 < 500, no outage hint
-    expect(classifyJevFailure("jev: upstream 405 - Method Not Allowed").kind).toBe("unknown")
+    expect(classifyDecisionFailure("decision: upstream 405 - Method Not Allowed").kind).toBe("unknown")
     // 400 without a model-relative diagnostic
-    expect(classifyJevFailure("jev: upstream 400 - Bad Request").kind).toBe("unknown")
+    expect(classifyDecisionFailure("decision: upstream 400 - Bad Request").kind).toBe("unknown")
     // no status code in the text
-    expect(classifyJevFailure("jev: malformed response (no answers")).toEqual({
+    expect(classifyDecisionFailure("decision: malformed response (no answers")).toEqual({
       status: undefined,
       detail: "",
       kind: "unknown",
@@ -366,26 +366,26 @@ describe("deployFaultText", () => {
     const { message, surface } = fault("model", "unknown model")
     expect(message).toContain("m-1")
     expect(message).toContain("api.example.com")
-    expect(jevUserError(surface)?.title).toBe("jev: judgment model not available at this deployment")
+    expect(decisionUserError(surface)?.title).toBe("decision: judgment model not available at this deployment")
   })
 
   test("credential, funds and gate surfaces class into the existing user-error titles", () => {
-    expect(jevUserError(fault("credential").surface)).toMatchObject({ title: expect.stringContaining("401") })
-    expect(jevUserError(fault("funds", "insufficient funds").surface)).toMatchObject({
+    expect(decisionUserError(fault("credential").surface)).toMatchObject({ title: expect.stringContaining("401") })
+    expect(decisionUserError(fault("funds", "insufficient funds").surface)).toMatchObject({
       title: expect.stringContaining("402"),
     })
-    expect(jevUserError(fault("gate").surface)).toMatchObject({ title: expect.stringContaining("403") })
+    expect(decisionUserError(fault("gate").surface)).toMatchObject({ title: expect.stringContaining("403") })
   })
 
   test("no-credential surface classes into the no-credential row", () => {
-    expect(jevUserError(fault("no-credential").surface)).toMatchObject({
+    expect(decisionUserError(fault("no-credential").surface)).toMatchObject({
       title: expect.stringContaining("no credential"),
     })
   })
 
   test("outage and unknown faults have no polished title (surfaceTitle falls back to the raw text)", () => {
-    expect(jevUserError(fault("outage", "gateway timeout").surface)).toBeUndefined()
-    expect(jevUserError(fault("unknown", "weird body").surface)).toBeUndefined()
+    expect(decisionUserError(fault("outage", "gateway timeout").surface)).toBeUndefined()
+    expect(decisionUserError(fault("unknown", "weird body").surface)).toBeUndefined()
   })
 
   test("no-credential message points at the registry apiKey or the CLI login", () => {
@@ -401,23 +401,23 @@ describe("deployFaultText", () => {
 
 describe("surfacing", () => {
   test("surfaceTitle keeps the polished title for actionable classes", () => {
-    expect(surfaceTitle("jev: 401 - credential rejected")).toBe(
-      "jev: credential rejected (401) - expired session? run `opencode auth login` again",
+    expect(surfaceTitle("decision: 401 - credential rejected")).toBe(
+      "decision: credential rejected (401) - expired session? run `opencode auth login` again",
     )
-    expect(surfaceTitle("screen unavailable for shell: jev: 401 - credential rejected")).toContain("401")
+    expect(surfaceTitle("screen unavailable for shell: decision: 401 - credential rejected")).toContain("401")
   })
 
   test("surfaceTitle falls back to the flattened raw text otherwise", () => {
-    expect(surfaceTitle("jev: upstream 500 - gateway timeout")).toBe("jev: upstream 500 - gateway timeout")
-    expect(surfaceTitle("screen unavailable for webfetch:\n\tjev: upstream unavailable - answering slow")).toBe(
-      "screen unavailable for webfetch: jev: upstream unavailable - answering slow",
+    expect(surfaceTitle("decision: upstream 500 - gateway timeout")).toBe("decision: upstream 500 - gateway timeout")
+    expect(surfaceTitle("screen unavailable for webfetch:\n\tdecision: upstream unavailable - answering slow")).toBe(
+      "screen unavailable for webfetch: decision: upstream unavailable - answering slow",
     )
     expect(surfaceTitle("")).toBe("")
     expect(surfaceTitle(undefined)).toBe("")
   })
 
   test("surfaceTitle caps long diagnostics with the tail kept", () => {
-    const long = `jev: upstream 500 - ${"x".repeat(400)} END`
+    const long = `decision: upstream 500 - ${"x".repeat(400)} END`
     const title = surfaceTitle(long)
     expect(title.length).toBeLessThanOrEqual(300) // head + elision marker + tail
     expect(title).toContain("END")
@@ -443,16 +443,16 @@ describe("deploymentFingerprint", () => {
   })
 })
 
-describe("jevUserError on live deployment diagnostics", () => {
+describe("decisionUserError on live deployment diagnostics", () => {
   test("the current console 400-model wrap surfaces as model-missing", () => {
     expect(
-      jevUserError("jev: upstream 400 - Upstream request failed: Model is unavailable")?.title,
-    ).toBe("jev: judgment model not available at this deployment")
+      decisionUserError("decision: upstream 400 - Upstream request failed: Model is unavailable")?.title,
+    ).toBe("decision: judgment model not available at this deployment")
   })
 
   test("screen-failure wrapping preserves the underlying classification", () => {
     expect(
-      jevUserError("screen unavailable for shell: jev: 401 - credential rejected")?.title,
+      decisionUserError("screen unavailable for shell: decision: 401 - credential rejected")?.title,
     ).toContain("401")
   })
 })

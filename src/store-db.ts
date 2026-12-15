@@ -4,7 +4,7 @@
 // its own 401s) in a sqlite db under the opencode data dir, and
 // `opencode auth export` reads it in-process. When the CLI subprocess is
 // unavailable the plugin can still read the same credentials directly -
-// read-only, schema-tolerant, best effort. This channel keeps jev riding the
+// read-only, schema-tolerant, best effort. This channel keeps decision riding the
 // live, rotating Console session in contexts where the subprocess is refused
 // and only the stale legacy auth.json key would otherwise serve.
 //

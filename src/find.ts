@@ -1,10 +1,10 @@
-// jev_find - a jev-driven semantic code search, ported from oh-my-pi's native
+// decision_find - a decision-driven semantic code search, ported from oh-my-pi's native
 // `find` cascade onto this plugin's primitives. Simplified for the plugin:
 // no fs-scan cache (the host has none), no sketch triage phase (windows are
 // judged directly from complete text), and a plain relational prefilter
 // instead of an IDF index.
 //
-// Cascade (three jev waves after a free lexical pass):
+// Cascade (three decision waves after a free lexical pass):
 //   1. lexical scan ranks every eligible path by the query's keywords
 //   2. filename judgments prune the top candidates down to the files that
 //      get read (one noul per path, one state per path, bounded parallel)
@@ -54,7 +54,7 @@ export interface FindRunOptions {
   parallel?: number
 }
 
-// Cascade budgets - deliberately small defaults: a query costs tens of jev
+// Cascade budgets - deliberately small defaults: a query costs tens of decision
 // calls, and every request is one state + one question. maxFiles caps the
 // walk; keepFiles caps how many files get read and windowed.
 export const FIND_LIMITS = {
@@ -146,11 +146,11 @@ export async function runFind(deps: FindDeps, rawQuery: string, options: FindRun
     }
   }
 
-  if (!query) return "jev_find: empty query - pass a short natural-language question."
-  if (!root) return "jev_find: no workspace directory is known to the plugin; open a project first."
+  if (!query) return "decision_find: empty query - pass a short natural-language question."
+  if (!root) return "decision_find: no workspace directory is known to the plugin; open a project first."
 
   const files = await walk(root, options.maxFiles ?? limits.maxFiles)
-  if (files.length === 0) return `jev_find(${query.slice(0, 120)}) → 0 eligible files under ${root}.`
+  if (files.length === 0) return `decision_find(${query.slice(0, 120)}) → 0 eligible files under ${root}.`
 
   const keywords = keywordsOf(query)
   const scored = files
@@ -262,8 +262,8 @@ export async function runFind(deps: FindDeps, rawQuery: string, options: FindRun
         return { path: rel, heat: v.heat, lines: [w.line, endLine] as [number, number], excerpt }
       })
   } catch (err: any) {
-    if (signal?.aborted) return `jev_find aborted.`
-    deps.log?.(`jev_find cascade error: ${String(err?.message ?? err)}`)
+    if (signal?.aborted) return `decision_find aborted.`
+    deps.log?.(`decision_find cascade error: ${String(err?.message ?? err)}`)
   }
 
   if (hitList.length === 0 && windowsJudged === 0 && nameJudged === 0) {
@@ -272,7 +272,7 @@ export async function runFind(deps: FindDeps, rawQuery: string, options: FindRun
       path: f.rel,
       heat: 0,
       lines: [1, 1],
-      excerpt: "(no jev judgment available - lexical rank only)",
+      excerpt: "(no decision judgment available - lexical rank only)",
     }))
     return fmtFindReport({
       query,

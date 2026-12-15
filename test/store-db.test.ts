@@ -25,7 +25,7 @@ const OAUTH_BLOB = JSON.stringify({
 const KEY_BLOB = JSON.stringify({ type: "key", key: "sk_test_key_entry_0123456789" })
 
 function seedDb(seed: (db: InstanceType<typeof Database>) => void, table = "auth_credentials"): string {
-  const path = join(mkdtempSync(join(tmpdir(), "jev-storedb-")), "store.db")
+  const path = join(mkdtempSync(join(tmpdir(), "decision-storedb-")), "store.db")
   const db = new Database(path)
   db.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY, integrationID TEXT, active INTEGER, value TEXT)`)
   seed(db)
@@ -146,7 +146,7 @@ describe("readStoreDbCredential", () => {
   })
 
   test("content tables are entered only after the auth-shaped ones come up empty", () => {
-    const dir = mkdtempSync(join(tmpdir(), "jev-storedb-"))
+    const dir = mkdtempSync(join(tmpdir(), "decision-storedb-"))
     const path = join(dir, "store.db")
     const db = new Database(path)
     db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, body TEXT)")
@@ -195,13 +195,13 @@ describe("readStoreDbCredential", () => {
     } finally {
       rmSync(path)
     }
-    expect(readStoreDbCredential(join(tmpdir(), "jev-storedb-does-not-exist.db"), "opencode")).toBeUndefined()
+    expect(readStoreDbCredential(join(tmpdir(), "decision-storedb-does-not-exist.db"), "opencode")).toBeUndefined()
   })
 })
 
 describe("storeDbCandidates", () => {
   test("newest first, both store file names, absent dirs skipped", () => {
-    const dir = mkdtempSync(join(tmpdir(), "jev-storedb-cands-"))
+    const dir = mkdtempSync(join(tmpdir(), "decision-storedb-cands-"))
     const fresh = join(dir, "opencode.db")
     const stale = join(dir, "opencode-stable.db")
     for (const path of [fresh, stale]) new Database(path).close()

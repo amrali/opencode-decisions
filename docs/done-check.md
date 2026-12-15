@@ -9,7 +9,7 @@
 - Silence means done: a notice is posted only when completion looks unlikely, i.e. p(complete) at or below `notifyBelow` (default `0.35`).
 - The judged transcript tail is secret-scrubbed before it leaves the process; unchanged tails are not judged twice, and the plugin's own notices are excluded so they can never re-trigger the check.
 
-`/jev-done-check` runs the same judgment on demand.
+`/decision-done-check` runs the same judgment on demand.
 
 ## Options
 

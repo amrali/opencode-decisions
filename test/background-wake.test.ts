@@ -17,7 +17,7 @@ globalThis.fetch = (async () => {
   throw new Error("fetch failed: ECONNREFUSED")
 }) as unknown as typeof globalThis.fetch
 process.env.OPENCODE_BIN = "/bin/false"
-process.env.XDG_DATA_HOME = `/tmp/jev-background-${process.pid}`
+process.env.XDG_DATA_HOME = `/tmp/decision-background-${process.pid}`
 
 const SID = "ses_parent"
 const AUTO = { providerID: "opencode-decisions", id: "auto", variant: "default" }
@@ -52,7 +52,7 @@ function makeHost(resting: boolean) {
       auto: { candidates: ["opencode/cheap"] },
       compaction: { enabled: true },
     },
-    location: { directory: "/tmp/jev-background-wake" },
+    location: { directory: "/tmp/decision-background-wake" },
     app: { version: "2.5.1-test" },
     storage: {
       get: async (key: string) => store.get(key),

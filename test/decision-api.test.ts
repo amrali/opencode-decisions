@@ -161,9 +161,9 @@ async function boot(
   decisionModels: any[] = [{ providerID: "vercel", id: "s1-fast", name: "S1 Fast", type: "decision" }],
   opts: { registry?: any[]; directReply?: (url: string, body: any) => Response } = {},
 ) {
-  const home = mkdtempSync(join(tmpdir(), "jev-decision-api-"))
+  const home = mkdtempSync(join(tmpdir(), "decision-decision-api-"))
   SCRATCH.push(home)
-  pinEnv({ PATH: "", XDG_DATA_HOME: home, JEV_MODEL: undefined })
+  pinEnv({ PATH: "", XDG_DATA_HOME: home, DECISION_MODEL: undefined })
   const prevFetch = globalThis.fetch
   globalThis.fetch = (async (url: any, init: any) => {
     if (opts.directReply) {
@@ -222,7 +222,7 @@ async function boot(
   }
   await (plugin as any).setup(ctx)
   return {
-    decide: registeredTools.find((t) => t?.name === "decide"),
+    decide: registeredTools.find((t) => t?.name === "judge"),
     restoreFetch: () => {
       globalThis.fetch = prevFetch
     },

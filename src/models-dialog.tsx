@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-// The /jev-models dialog: a custom OpenTUI dialog instead of the host's
+// The /decision-models dialog: a custom OpenTUI dialog instead of the host's
 // static dialog.select, because favorites, search and the ctrl+f label must
 // change while the dialog is open. Solid signals drive every row; the host
 // dialog only supplies focus, chrome and close handling.
@@ -176,21 +176,21 @@ export function showModelsDialog(context: any, props: ModelsDialogProps): Promis
       mode: "modal",
       priority: 10,
       commands: [
-        { id: "jev.models.up", title: "Previous model", bind: "up", run: () => move(-1) },
-        { id: "jev.models.up-ctrl", title: "Previous model", bind: "ctrl+p", run: () => move(-1) },
-        { id: "jev.models.down", title: "Next model", bind: "down", run: () => move(1) },
-        { id: "jev.models.down-ctrl", title: "Next model", bind: "ctrl+n", run: () => move(1) },
-        { id: "jev.models.page-up", title: "Previous page", bind: "pageup", run: () => move(-10) },
-        { id: "jev.models.page-down", title: "Next page", bind: "pagedown", run: () => move(10) },
-        { id: "jev.models.home", title: "First model", bind: "home", run: () => jump("first") },
-        { id: "jev.models.end", title: "Last model", bind: "end", run: () => jump("last") },
-        { id: "jev.models.pick", title: "Pick model", bind: "return", run: pickActive },
+        { id: "decision.models.up", title: "Previous model", bind: "up", run: () => move(-1) },
+        { id: "decision.models.up-ctrl", title: "Previous model", bind: "ctrl+p", run: () => move(-1) },
+        { id: "decision.models.down", title: "Next model", bind: "down", run: () => move(1) },
+        { id: "decision.models.down-ctrl", title: "Next model", bind: "ctrl+n", run: () => move(1) },
+        { id: "decision.models.page-up", title: "Previous page", bind: "pageup", run: () => move(-10) },
+        { id: "decision.models.page-down", title: "Next page", bind: "pagedown", run: () => move(10) },
+        { id: "decision.models.home", title: "First model", bind: "home", run: () => jump("first") },
+        { id: "decision.models.end", title: "Last model", bind: "end", run: () => jump("last") },
+        { id: "decision.models.pick", title: "Pick model", bind: "return", run: pickActive },
         // The built-in picker closes on escape even while its filter is set.
-        { id: "jev.models.close", title: "Close dialog", bind: "escape", run: () => finish(undefined) },
-        { id: "jev.models.favorite", title: "Toggle favorite", bind: "ctrl+f", run: toggleFavorite },
-        { id: "jev.models.reset", title: "Reset pin", bind: "ctrl+r", enabled: () => props.canReset, run: reset },
+        { id: "decision.models.close", title: "Close dialog", bind: "escape", run: () => finish(undefined) },
+        { id: "decision.models.favorite", title: "Toggle favorite", bind: "ctrl+f", run: toggleFavorite },
+        { id: "decision.models.reset", title: "Reset pin", bind: "ctrl+r", enabled: () => props.canReset, run: reset },
         {
-          id: "jev.models.connect",
+          id: "decision.models.connect",
           title: "Connect integration",
           bind: "ctrl+a",
           run: () => context?.keymap?.dispatch?.("provider.connect"),
@@ -370,7 +370,7 @@ export function showModelsDialog(context: any, props: ModelsDialogProps): Promis
               <text selectable={false}>
                 <span>{"connect integration"}</span>
                 <span style={{ fg: props.tokens.muted }}>
-                  {` ${keyLabel("jev.models.connect", "ctrl+a")}`}
+                  {` ${keyLabel("decision.models.connect", "ctrl+a")}`}
                 </span>
               </text>
             </box>
@@ -388,7 +388,7 @@ export function showModelsDialog(context: any, props: ModelsDialogProps): Promis
               <text selectable={false}>
                 <span>{pickerFavoriteLabel(active(), favorites())}</span>
                 <span style={{ fg: props.tokens.muted }}>
-                  {` ${keyLabel("jev.models.favorite", "ctrl+f")}`}
+                  {` ${keyLabel("decision.models.favorite", "ctrl+f")}`}
                 </span>
               </text>
             </box>

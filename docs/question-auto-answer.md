@@ -35,10 +35,10 @@ On by default. The plugin replaces the built-in `question` tool's `execute` with
 
 Each question with at least two single-select options becomes one `choice` question over its option labels and descriptions, with a scrubbed conversation tail as state. Question positions are preserved: if any prompt in the call is unusable (no question text, fewer than two options, duplicate option labels, or multiple selections allowed), the whole call goes back to the human rather than shifting answers onto the wrong prompts.
 
-The judged state stores answers and usage only, never the question text. A malformed or below-bar answer hands the question back to you. A missing credential, outage, or timeout also hands it back and surfaces through the plugin's usual `[jev-error]` channel; a caller abort fails the tool call without re-prompting.
+The judged state stores answers and usage only, never the question text. A malformed or below-bar answer hands the question back to you. A missing credential, outage, or timeout also hands it back and surfaces through the plugin's usual `[decision-error]` channel; a caller abort fails the tool call without re-prompting.
 
 ## Interaction with approvals
 
 `question` remains a built-in-allowed permission action under `approvals`. If an operator rule denies it, the tool never runs and no answer is generated. A held child question still runs after its permission prompt is approved and is auto-answered like a primary-session question; `approvals.nestedSessions` governs only whether the request is prompted, denied, or allowed. To keep every question at the prompt, including child sessions, set `autoAnswers: false`.
 
-`/jev-status` lists `autoAnswers` with its current bar and timeout.
+`/decision-status` lists `autoAnswers` with its current bar and timeout.

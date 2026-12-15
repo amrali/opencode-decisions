@@ -1,14 +1,14 @@
-// Host-free model for the /jev-status panel: the snapshot shape the server
-// publishes over the jev-config rpc, plus the pure presentation helpers the
+// Host-free model for the /decision-status panel: the snapshot shape the server
+// publishes over the decision-config rpc, plus the pure presentation helpers the
 // panel renders (sections, severity statistics, copy text). No host imports.
 import type { AuditEntry } from "./audit"
-import type { JevStatusInfo, JevStatusPool, JevStatusRanking } from "./rpc"
+import type { DecisionStatusInfo, DecisionStatusPool, DecisionStatusRanking } from "./rpc"
 
-export const STATUS_STORE_KEY = "jev-status"
+export const STATUS_STORE_KEY = "decision-status"
 
 /** The live snapshot store tui.ts writes and status-panel.tsx reads. */
 export interface StatusStore {
-  status: JevStatusInfo | null
+  status: DecisionStatusInfo | null
   /** Fetch time, ms since epoch; 0 means "never fetched". */
   at: number
   /** A refresh is in flight. */
@@ -56,7 +56,7 @@ export function eventStats(items: readonly AuditEntry[]): EventStats {
 }
 
 /** The model whose judgments this session actually rides. */
-export function effectiveModel(status: JevStatusInfo): string {
+export function effectiveModel(status: DecisionStatusInfo): string {
   return status.pick || status.model
 }
 
@@ -75,7 +75,7 @@ function joined(values: readonly string[], empty = "none"): string {
   return values.length > 0 ? values.join(", ") : empty
 }
 
-function poolLines(pool: JevStatusPool): StatusLine[] {
+function poolLines(pool: DecisionStatusPool): StatusLine[] {
   const label = pool.name ?? pool.id
   if (!pool.enabled) return [{ text: `${label}: off (entry not registered)`, muted: true }]
   const lines: StatusLine[] = [
@@ -103,7 +103,7 @@ function poolLines(pool: JevStatusPool): StatusLine[] {
  * models listed separately). Absent when the snapshot carries no ranking (no
  * Console chat provider). */
 export function rankingSection(
-  ranking: JevStatusRanking | undefined,
+  ranking: DecisionStatusRanking | undefined,
   expanded: boolean,
 ): StatusSection | undefined {
   if (!ranking) return undefined
@@ -163,7 +163,7 @@ export function rankingSection(
 
 /** The whole panel body as sections, in display order. */
 export function statusSections(
-  status: JevStatusInfo,
+  status: DecisionStatusInfo,
   items: readonly AuditEntry[],
   at = Date.now(),
   rankingExpanded = false,
@@ -226,7 +226,7 @@ export function statusSections(
   health.push(
     { text: `decision catalog: ${status.catalog}`, muted: true },
     {
-      text: `event channel: ${status.health.events ? "on (jev-config rpc)" : "unavailable (toasts fall back to rows)"}`,
+      text: `event channel: ${status.health.events ? "on (decision-config rpc)" : "unavailable (toasts fall back to rows)"}`,
       muted: true,
     },
   )
@@ -291,12 +291,12 @@ export function statusSections(
 
 /** Plain-text rendering for the panel's copy shortcut. */
 export function statusText(
-  status: JevStatusInfo,
+  status: DecisionStatusInfo,
   items: readonly AuditEntry[],
   at = Date.now(),
   rankingExpanded = false,
 ): string {
-  const lines: string[] = [`jev status - ${effectiveModel(status)} - ${clockOf(at)}`]
+  const lines: string[] = [`decision status - ${effectiveModel(status)} - ${clockOf(at)}`]
   for (const section of statusSections(status, items, at, rankingExpanded)) {
     lines.push("")
     lines.push(section.title)

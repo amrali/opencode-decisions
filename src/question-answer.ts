@@ -63,12 +63,12 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
       promise.catch(() => {})
-      reject(new Error("jev: aborted"))
+      reject(new Error("decision: aborted"))
       return
     }
     const onAbort = () => {
       promise.catch(() => {})
-      reject(new Error("jev: aborted"))
+      reject(new Error("decision: aborted"))
     }
     signal.addEventListener("abort", onAbort, { once: true })
     promise.then(
@@ -116,7 +116,7 @@ export async function runQuestionAnswer(
       const reply = await raceAbort(deps.judge(plan.questions, state, combined, sessionID), combined)
       if (signal?.aborted) return { kind: "delegate", reason: "aborted" }
       if (timeout.aborted) {
-        await deps.onError?.("jev: judgment timed out")
+        await deps.onError?.("decision: judgment timed out")
         return { kind: "delegate", reason: "timeout" }
       }
       Object.assign(answers, reply.answers ?? {})
@@ -133,7 +133,7 @@ export async function runQuestionAnswer(
   } catch (err: any) {
     if (signal?.aborted) return { kind: "delegate", reason: "aborted" }
     if (timeout?.aborted) {
-      await deps.onError?.("jev: judgment timed out")
+      await deps.onError?.("decision: judgment timed out")
       return { kind: "delegate", reason: "timeout" }
     }
     const message = String(err?.message ?? err)

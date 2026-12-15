@@ -2,17 +2,17 @@
 
 An [OpenCode](https://opencode.ai) plugin that wires decision-model judgments - System One, with Jev as the default model - into OpenCode automatically, with no companion skill and no prompt plumbing.
 
-A **decision model** answers typed questions about content with calibrated probabilities instead of generating text. **System One** is the decision-model family this plugin speaks today, and **Jev** (`jev-1.13`, `jev-1.13-free`) is its default model - point it at any decision model the host serves per deployment (`model` option, `JEV_MODEL`) or per session (`/jev-models`); older hosts and the direct route need a System One endpoint. Tool and command names keep their historical `jev_` / `jev-` prefixes whatever model judges. The plugin puts those judgments at the judgment-shaped moments of an agent session:
+A **decision model** answers typed questions about content with calibrated probabilities instead of generating text. **System One** is the decision-model family this plugin speaks today, and **Jev** (`jev-1.13`, `jev-1.13-free`) is its default model - point it at any decision model the host serves per deployment (`model` option, `DECISION_MODEL`) or per session (`/decision-models`); older hosts and the direct route need a System One endpoint. Tool and command names use `decision_` / `decision-` prefixes whatever model judges. The plugin puts those judgments at the judgment-shaped moments of an agent session:
 
 | Feature | What it does | Default |
 | --- | --- | --- |
 | **Screening** | Tool results are checked for junk and prompt injection before they enter context; unsafe content is withheld (fail-closed). `webfetch` and `websearch` by default, every tool optional. | on |
 | **Secret scrubbing** | Known secret formats (`sk-…`, `ghp_…`, PEM keys, JWTs, …) are redacted from tool inputs and prompts - deterministic regex, never a model call. | on |
-| **Judgment tools** | The agent gets `jev_decide`, `jev_judge_many`, and `jev_screen` for verification, ranking, bounded choices, and scoring, with a durable answer cache. | on |
-| **Commands** | `/jev-screen`, `/jev-done-check`, `/jev-compact`, `/jev-approval-stats`, `/jev-models`, the `/jev-audit` panel with screen verdicts and judged-event diagnostics, and the `/jev-status` panel. | on |
-| **Model routing** | Before a turn, the decision model picks the model and reasoning effort it runs on. Engages on the `Auto` or `Auto Review` picker entry and stays armed on the resulting pick; agent profiles tune `plan` and `explore` turns. The session keeps the resolved model, which the footer and `/jev-status` show. | Auto and Review on; effort: pair |
+| **Judgment tools** | The agent gets `decision_judge`, `decision_judge_many`, and `decision_screen` for verification, ranking, bounded choices, and scoring, with a durable answer cache. | on |
+| **Commands** | `/decision-screen`, `/decision-done-check`, `/decision-compact`, `/decision-approval-stats`, `/decision-models`, the `/decision-audit` panel with screen verdicts and judged-event diagnostics, and the `/decision-status` panel. | on |
+| **Model routing** | Before a turn, the decision model picks the model and reasoning effort it runs on. Engages on the `Auto` or `Auto Review` picker entry and stays armed on the resulting pick; agent profiles tune `plan` and `explore` turns. The session keeps the resolved model, which the footer and `/decision-status` show. | Auto and Review on; effort: pair |
 | **Done-check** | At session idle, a completion probe notices if the agent stopped early - capped per user message and per session, silent when the turn is done. | off |
-| **Semantic search** | `jev_find` answers "where is this *discussed*?" - a decision-model cascade over the codebase for questions grep cannot phrase. | on |
+| **Semantic search** | `decision_find` answers "where is this *discussed*?" - a decision-model cascade over the codebase for questions grep cannot phrase. | on |
 | **Approvals** | Permission requests are vetted (reversible? on-task? harmful?): routine work auto-runs, clearly harmful work is refused, you see only the uncertain middle. | on |
 | **Auto-answer questions** | The agent's `question` prompts are answered by the decision model instead of waiting for you, with a configurable `minConfidence` bar. | on |
 | **Compaction** | Context compaction keeps, truncates, or drops each tool call by decision-model verdict instead of summarizing - user and assistant text stays verbatim. | on |
@@ -25,7 +25,7 @@ Clean verdicts cost nothing: a passing screen, a delegated approval, or a likely
 - Access to a decision-model deployment; the plugin speaks the System One interface. With the default Console endpoint, credentials resolve per call from your `opencode auth login` session, then the legacy auth store. Other deployments resolve from full `<provider>/<id>` refs through your OpenCode provider config, which also passes the credential (`settings.apiKey`). Paid models bill the responsible deployment's account (402 on empty funds; a configured fallback model on its own ref's deployment may still be tried).
 - No specific model provider is required; the plugin only adds tools and guards around your existing setup.
 
-Direct deployments are ping-verified at plugin start while hosts that serve a model through their decision API verify it on the first judged call, and a fault that leaves no usable judgment model (chain primary and fallbacks alike) fails every judged feature closed. `/jev-models` offers the decision models OpenCode registers from providers the host still serves; `enabled_providers` / `provider.use` hides a denied provider's models there, using the location-scoped provider registry as the authoritative gate (a decidable model catalog of all types can only narrow it), while an undecidable registry fails open. On OpenCode 2.2.0+ judgments go through the host's decision API (all decision protocols), with a per-process fallback to the plugin's own System One transport if the host API's shape changes. Details: [Provider & credentials](docs/provider.md).
+Direct deployments are ping-verified at plugin start while hosts that serve a model through their decision API verify it on the first judged call, and a fault that leaves no usable judgment model (chain primary and fallbacks alike) fails every judged feature closed. `/decision-models` offers the decision models OpenCode registers from providers the host still serves; `enabled_providers` / `provider.use` hides a denied provider's models there, using the location-scoped provider registry as the authoritative gate (a decidable model catalog of all types can only narrow it), while an undecidable registry fails open. On OpenCode 2.2.0+ judgments go through the host's decision API (all decision protocols), with a per-process fallback to the plugin's own System One transport if the host API's shape changes. Details: [Provider & credentials](docs/provider.md).
 
 ## Install
 
@@ -81,7 +81,7 @@ home.file.".config/opencode/opencode-decisions/index.ts".source =
 
 ## Configuration
 
-Screening, scrubbing, the judgment tools (including `jev_find`), approvals, compaction, and the commands run out of the box. Everything below is optional; turn a part off with the object form (`"screen": { "enabled": false }`). Approvals and compaction also accept a bare `false` (`"approvals": false`, `"compaction": false`) as an opt-out.
+Screening, scrubbing, the judgment tools (including `decision_find`), approvals, compaction, and the commands run out of the box. Everything below is optional; turn a part off with the object form (`"screen": { "enabled": false }`). Approvals and compaction also accept a bare `false` (`"approvals": false`, `"compaction": false`) as an opt-out.
 
 ```jsonc
 // opencode.json(c)
@@ -90,7 +90,7 @@ Screening, scrubbing, the judgment tools (including `jev_find`), approvals, comp
     {
       "package": "github:atvari-eu/opencode-decisions",
       "options": {
-        "model": "jev-1.13",           // judgment model (default: opencode/jev-1.13-free, or JEV_MODEL)
+        "model": "jev-1.13",           // judgment model (default: opencode/jev-1.13-free, or DECISION_MODEL)
         "fallbacks": ["jev-1.13-free"], // optional retry chain on the same deployment
         "fallbackCooldownMs": 3600000, // 1 h; 0 retries the failed model on the next call
         "fallbackNotify": true,        // false silences the "using fallback" warning
@@ -127,7 +127,7 @@ Screening, scrubbing, the judgment tools (including `jev_find`), approvals, comp
 | `tools` | on | [Tools & commands](docs/tools.md) |
 | `commands` | on | [Tools & commands](docs/tools.md) |
 | `cache` | on | [Tools & commands](docs/tools.md) |
-| `model` | `JEV_MODEL` env / `opencode/jev-1.13-free` | [Provider](docs/provider.md) |
+| `model` | `DECISION_MODEL` env / `opencode/jev-1.13-free` | [Provider](docs/provider.md) |
 | `fallbacks` | none | [Provider](docs/provider.md#judgment-model-fallbacks) |
 | `fallbackCooldownMs` | `3600000` (1 h) | [Provider](docs/provider.md#judgment-model-fallbacks) |
 | `fallbackNotify` | `true` | [Provider](docs/provider.md#judgment-model-fallbacks) |
@@ -158,7 +158,7 @@ Screening, scrubbing, the judgment tools (including `jev_find`), approvals, comp
 | Page | Covers |
 | --- | --- |
 | [Screening & scrubbing](docs/screening.md) | screen modes, thresholds, secret formats |
-| [Judgment tools & commands](docs/tools.md) | the three tools, the answer cache, commands, `/jev-audit`, `/jev-status` |
+| [Judgment tools & commands](docs/tools.md) | the three tools, the answer cache, commands, `/decision-audit`, `/decision-status` |
 | [Model routing](docs/routing.md) | the `Auto` entry, effort routing, candidate sources |
 | [Done-check](docs/done-check.md) | the idle completion probe |
 | [Semantic search](docs/find.md) | semantic code search |

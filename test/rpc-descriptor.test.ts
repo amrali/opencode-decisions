@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test"
-import { JEV_MODEL_STORE_KEY, JEV_RPC_ID, jevRpcClientOf, makeJevRpc } from "../src/rpc"
+import { DECISION_MODEL_STORE_KEY, DECISION_RPC_ID, decisionRpcClientOf, makeDecisionRpc } from "../src/rpc"
 
 // Deterministic host shapes for the dynamic "@opencode/plugin/rpc" import:
 // one test mocks the Rpc.define passthrough, another mocks a module without
@@ -8,10 +8,10 @@ mock.module("@opencode/plugin/rpc", () => ({
   Rpc: { define: (definition: unknown): unknown => definition },
 }))
 
-describe("makeJevRpc", () => {
-  test("defines the jev-config descriptor with describe/set/reset", async () => {
-    const definition: any = await makeJevRpc()
-    expect(definition.id).toBe(JEV_RPC_ID)
+describe("makeDecisionRpc", () => {
+  test("defines the decision-config descriptor with describe/set/reset", async () => {
+    const definition: any = await makeDecisionRpc()
+    expect(definition.id).toBe(DECISION_RPC_ID)
     for (const method of ["describe", "set", "reset"]) {
       expect(definition.methods[method]).toBeDefined()
     }
@@ -40,7 +40,7 @@ describe("makeJevRpc", () => {
   })
 
   test("declares the transcript-free screen event", async () => {
-    const definition: any = await makeJevRpc()
+    const definition: any = await makeDecisionRpc()
     const screen = definition.events?.screen?.schema
     expect(screen).toBeDefined()
     expect(screen.required).toEqual(["tool", "verdict"])
@@ -52,7 +52,7 @@ describe("makeJevRpc", () => {
   })
 
   test("declares the transcript-free error event", async () => {
-    const definition: any = await makeJevRpc()
+    const definition: any = await makeDecisionRpc()
     const error = definition.events?.error?.schema
     expect(error).toBeDefined()
     expect(error.required).toEqual(["message"])
@@ -60,7 +60,7 @@ describe("makeJevRpc", () => {
   })
 
   test("declares the config and scrub UI events", async () => {
-    const definition: any = await makeJevRpc()
+    const definition: any = await makeDecisionRpc()
     expect(definition.events?.config?.schema?.required).toEqual(["message"])
     expect(definition.events?.config?.schema?.properties?.fingerprint).toBeDefined()
     const scrub = definition.events?.scrub?.schema
@@ -71,7 +71,7 @@ describe("makeJevRpc", () => {
   })
 
   test("declares the approval UI event", async () => {
-    const definition: any = await makeJevRpc()
+    const definition: any = await makeDecisionRpc()
     const approval = definition.events?.approval?.schema
     expect(approval).toBeDefined()
     expect(approval.required).toEqual(["action", "outcome"])
@@ -80,7 +80,7 @@ describe("makeJevRpc", () => {
   })
 
   test("declares the warning UI event", async () => {
-    const definition: any = await makeJevRpc()
+    const definition: any = await makeDecisionRpc()
     const warning = definition.events?.warning?.schema
     expect(warning).toBeDefined()
     expect(warning.required).toEqual(["message"])
@@ -91,8 +91,8 @@ describe("makeJevRpc", () => {
   test("hosts without the Rpc class fall back to the structural descriptor", async () => {
     mock.module("@opencode/plugin/rpc", () => ({ nothingHere: true }))
     try {
-      const definition: any = await makeJevRpc()
-      expect(definition.id).toBe(JEV_RPC_ID)
+      const definition: any = await makeDecisionRpc()
+      expect(definition.id).toBe(DECISION_RPC_ID)
       expect(definition.methods.describe).toBeDefined()
       // events ride the same structural shape so older build paths still
       // register the TUI channel when the host exposes it
@@ -110,7 +110,7 @@ describe("makeJevRpc", () => {
   })
 })
 
-describe("jevRpcClientOf", () => {
+describe("decisionRpcClientOf", () => {
   test("hands the descriptor to client.rpc and returns the subclient", async () => {
     let received: unknown
     const subclient = { describe: async () => ({}) }
@@ -122,18 +122,18 @@ describe("jevRpcClientOf", () => {
         },
       },
     }
-    expect(await jevRpcClientOf(context)).toBe(subclient)
-    expect((received as any)?.id).toBe(JEV_RPC_ID)
+    expect(await decisionRpcClientOf(context)).toBe(subclient)
+    expect((received as any)?.id).toBe(DECISION_RPC_ID)
   })
 
   test("missing client surface degrades to undefined", async () => {
-    expect(await jevRpcClientOf({})).toBeUndefined()
-    expect(await jevRpcClientOf({ client: {} })).toBeUndefined()
+    expect(await decisionRpcClientOf({})).toBeUndefined()
+    expect(await decisionRpcClientOf({ client: {} })).toBeUndefined()
   })
 
   test("rpc construction failures degrade to undefined", async () => {
     expect(
-      await jevRpcClientOf({
+      await decisionRpcClientOf({
         client: {
           rpc: () => {
             throw new Error("no rpc for you")
@@ -145,5 +145,5 @@ describe("jevRpcClientOf", () => {
 })
 
 test("the label store key stays stable for cross-release store reads", () => {
-  expect(JEV_MODEL_STORE_KEY).toBe("jev-model-label")
+  expect(DECISION_MODEL_STORE_KEY).toBe("decision-model-label")
 })

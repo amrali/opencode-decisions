@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test"
 import {
   FALLBACK_COOLDOWN_MS_DEFAULT,
   FALLBACK_COOLDOWN_MS_MAX,
-  classifyJevFailure,
+  classifyDecisionFailure,
   judgeFailureRetryable,
   noteFailure,
   parseFallbackCooldownMs,
@@ -167,20 +167,20 @@ describe("shouldNotifyFallback", () => {
 
 describe("judgeFailureRetryable", () => {
   test("rate limits, funds, outages, timeouts, and network errors advance", () => {
-    expect(judgeFailureRetryable("jev: upstream 429 - rate limited")).toBe(true)
-    expect(judgeFailureRetryable("jev: 402 - insufficient funds on the account")).toBe(true)
-    expect(judgeFailureRetryable("jev: upstream 500 - internal error")).toBe(true)
-    expect(judgeFailureRetryable("jev: upstream 502 - bad gateway")).toBe(true)
-    expect(judgeFailureRetryable("jev: upstream failed - service unavailable")).toBe(true)
+    expect(judgeFailureRetryable("decision: upstream 429 - rate limited")).toBe(true)
+    expect(judgeFailureRetryable("decision: 402 - insufficient funds on the account")).toBe(true)
+    expect(judgeFailureRetryable("decision: upstream 500 - internal error")).toBe(true)
+    expect(judgeFailureRetryable("decision: upstream 502 - bad gateway")).toBe(true)
+    expect(judgeFailureRetryable("decision: upstream failed - service unavailable")).toBe(true)
     expect(judgeFailureRetryable("fetch failed")).toBe(true)
     expect(judgeFailureRetryable("The operation was aborted due to timeout")).toBe(true)
   })
 
   test("the Console 422 upstream wrap is an outage, never a credential class", () => {
     expect(
-      judgeFailureRetryable("jev: upstream 422 - Upstream request failed: Endpoint is unavailable"),
+      judgeFailureRetryable("decision: upstream 422 - Upstream request failed: Endpoint is unavailable"),
     ).toBe(true)
-    expect(classifyJevFailure("jev: upstream 422 - Upstream request failed: Endpoint is unavailable").kind).toBe(
+    expect(classifyDecisionFailure("decision: upstream 422 - Upstream request failed: Endpoint is unavailable").kind).toBe(
       "outage",
     )
   })
@@ -189,7 +189,7 @@ describe("judgeFailureRetryable", () => {
     expect(
       judgeFailureRetryable("Unable to connect. Is the computer able to access the url?"),
     ).toBe(true)
-    expect(classifyJevFailure("Unable to connect. Is the computer able to access the url?").kind).toBe(
+    expect(classifyDecisionFailure("Unable to connect. Is the computer able to access the url?").kind).toBe(
       "outage",
     )
     expect(judgeFailureRetryable({ message: "x", cause: { code: "ECONNREFUSED" } })).toBe(true)
@@ -198,15 +198,15 @@ describe("judgeFailureRetryable", () => {
   })
 
   test("a status-less non-transport failure stays fail-closed", () => {
-    expect(judgeFailureRetryable("jev: malformed response (no answers)")).toBe(false)
-    expect(classifyJevFailure("jev: malformed response (no answers)").kind).toBe("unknown")
+    expect(judgeFailureRetryable("decision: malformed response (no answers)")).toBe(false)
+    expect(classifyDecisionFailure("decision: malformed response (no answers)").kind).toBe("unknown")
   })
 
   test("credential, gate, and unknown-model failures stay fail-closed", () => {
-    expect(judgeFailureRetryable("jev: 401 - credential rejected")).toBe(false)
-    expect(judgeFailureRetryable("jev: 403 - endpoint refused the request")).toBe(false)
-    expect(judgeFailureRetryable("jev: upstream 400 - model jev-9 is not available")).toBe(false)
-    expect(judgeFailureRetryable("jev: upstream 404 - not found")).toBe(false)
+    expect(judgeFailureRetryable("decision: 401 - credential rejected")).toBe(false)
+    expect(judgeFailureRetryable("decision: 403 - endpoint refused the request")).toBe(false)
+    expect(judgeFailureRetryable("decision: upstream 400 - model decision-9 is not available")).toBe(false)
+    expect(judgeFailureRetryable("decision: upstream 404 - not found")).toBe(false)
   })
 })
 
@@ -227,7 +227,7 @@ describe("runModelChain", () => {
   test("skips a model whose deployment ping failed", async () => {
     const skipped: string[] = []
     const outcome = await runModelChain(["primary", "fallback"], {
-      verify: async (model) => (model === "primary" ? faultVerdict("jev: model primary not available") : okVerdict()),
+      verify: async (model) => (model === "primary" ? faultVerdict("decision: model primary not available") : okVerdict()),
       run: async (model) => model,
       skip: (model) => skipped.push(model),
     })
@@ -240,7 +240,7 @@ describe("runModelChain", () => {
     const outcome = await runModelChain(["primary", "fallback"], {
       verify: async () => okVerdict(),
       run: async (model) => {
-        if (model === "primary") throw new Error("jev: upstream 429 - rate limited")
+        if (model === "primary") throw new Error("decision: upstream 429 - rate limited")
         return "ok"
       },
       retryable: judgeFailureRetryable,
@@ -257,7 +257,7 @@ describe("runModelChain", () => {
         verify: async () => okVerdict(),
         run: async (model) => {
           attempted.push(model)
-          throw new Error("jev: 401 - credential rejected")
+          throw new Error("decision: 401 - credential rejected")
         },
         retryable: judgeFailureRetryable,
       }),
@@ -272,7 +272,7 @@ describe("runModelChain", () => {
         verify: async () => okVerdict(),
         run: async (model) => {
           attempted.push(model)
-          throw new Error("jev: upstream 429 - rate limited")
+          throw new Error("decision: upstream 429 - rate limited")
         },
         retryable: judgeFailureRetryable,
         aborted: () => true,
@@ -288,8 +288,8 @@ describe("runModelChain", () => {
         run: async (model) => {
           throw new Error(
             model === "primary"
-              ? "jev: upstream 429 - primary rate limited"
-              : "jev: upstream 500 - fallback down",
+              ? "decision: upstream 429 - primary rate limited"
+              : "decision: upstream 500 - fallback down",
           )
         },
         retryable: judgeFailureRetryable,
@@ -302,10 +302,10 @@ describe("runModelChain", () => {
       runModelChain(["fallback"], {
         verify: async () => okVerdict(),
         run: async () => {
-          throw new Error("jev: upstream 500 - fallback down")
+          throw new Error("decision: upstream 500 - fallback down")
         },
         retryable: judgeFailureRetryable,
-        priorPrimaryFault: new Error("jev: upstream 429 - primary rate limited"),
+        priorPrimaryFault: new Error("decision: upstream 429 - primary rate limited"),
       }),
     ).rejects.toThrow("primary rate limited")
   })

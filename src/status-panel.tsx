@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-// TUI status panel. Pure renderer: src/tui.ts owns the jev-config rpc call,
+// TUI status panel. Pure renderer: src/tui.ts owns the decision-config rpc call,
 // the snapshot store, and the refresh trigger; this module only lays the
 // snapshot out. Keep it free of ./rpc imports (see AGENTS.md: panels must not
 // subscribe themselves).
@@ -19,7 +19,7 @@ export interface RankStore {
   rankingExpanded: boolean
 }
 
-export const RANK_STORE_KEY = "jev-status-rank"
+export const RANK_STORE_KEY = "decision-status-rank"
 
 interface PanelInput {
   readonly name: string
@@ -70,7 +70,7 @@ function Panel(props: {
       ok = props.context.renderer?.copyToClipboardOSC52?.(text) === true
     } catch {}
     props.context.ui.toast.show({
-      title: "jev-status",
+      title: "decision-status",
       message: ok ? "copied the status snapshot" : "clipboard unavailable - this terminal rejected OSC52",
       variant: ok ? "success" : "warning",
       duration: 4_000,
@@ -87,41 +87,41 @@ function Panel(props: {
     }
   }
   const navigationHints = (): string => {
-    const refresh = `${key("jev.status.refresh", "r")} refresh`
-    const ranking = `${key("jev.status.ranking", "p")} ${rank().rankingExpanded ? "collapse ranking" : "expand ranking"}`
-    if ((props.panel.width ?? 0) < 88) return `${refresh} · ${ranking} · ${key("jev.status.copy", "c")} copy · esc/q close`
-    return `${refresh} · ${ranking} · ${key("jev.status.copy", "c")} copy · ${key("jev.status.fullscreen", "f")} fullscreen · esc/q close`
+    const refresh = `${key("decision.status.refresh", "r")} refresh`
+    const ranking = `${key("decision.status.ranking", "p")} ${rank().rankingExpanded ? "collapse ranking" : "expand ranking"}`
+    if ((props.panel.width ?? 0) < 88) return `${refresh} · ${ranking} · ${key("decision.status.copy", "c")} copy · esc/q close`
+    return `${refresh} · ${ranking} · ${key("decision.status.copy", "c")} copy · ${key("decision.status.fullscreen", "f")} fullscreen · esc/q close`
   }
 
   props.context.keymap.layer(() => ({
     mode: "global",
     commands: [
       {
-        id: "jev.status.close",
-        title: "Close jev status",
+        id: "decision.status.close",
+        title: "Close decision status",
         bind: "escape",
         run: () => props.panel.close(),
       },
       {
-        id: "jev.status.close-q",
-        title: "Close jev status",
+        id: "decision.status.close-q",
+        title: "Close decision status",
         bind: "q",
         run: () => props.panel.close(),
       },
       {
-        id: "jev.status.fullscreen",
-        title: "Toggle jev status fullscreen",
+        id: "decision.status.fullscreen",
+        title: "Toggle decision status fullscreen",
         bind: "f",
         run: () => props.panel.toggleFullscreen(),
       },
       {
-        id: "jev.status.refresh",
-        title: "Refresh jev status",
+        id: "decision.status.refresh",
+        title: "Refresh decision status",
         bind: "r",
         run: () => statusRefresh.current?.(),
       },
       {
-        id: "jev.status.ranking",
+        id: "decision.status.ranking",
         title: "Toggle the pool ranking",
         bind: "p",
         run: () => {
@@ -140,8 +140,8 @@ function Panel(props: {
         },
       },
       {
-        id: "jev.status.copy",
-        title: "Copy jev status",
+        id: "decision.status.copy",
+        title: "Copy decision status",
         bind: "c",
         run: () => {
           const snapshot = state()
@@ -161,7 +161,7 @@ function Panel(props: {
           const snapshot = state()
           const model = snapshot.status ? effectiveModel(snapshot.status) : "no snapshot"
           const at = snapshot.at > 0 ? ` · ${clockOf(snapshot.at)}` : ""
-          return <text flexShrink={0} selectable={false}>{`jev status — ${model}${at}${snapshot.fetching ? " · refreshing…" : ""}`}</text>
+          return <text flexShrink={0} selectable={false}>{`decision status — ${model}${at}${snapshot.fetching ? " · refreshing…" : ""}`}</text>
         })}
       </box>
       <scrollbox flexGrow={1} minHeight={0} focusable={false} {...NO_SELECT}>
@@ -244,7 +244,7 @@ interface PanelContext {
 }
 
 export default {
-  id: "atvari.jev.tui.status",
+  id: "atvari.decision.tui.status",
   setup(context: PanelContext) {
     const store = context.storage.store<StatusStore>(STATUS_STORE_KEY, {
       initial: { status: null, at: 0 },
@@ -259,7 +259,7 @@ export default {
     const unslot = context.ui.slot?.({
       append: "session.panel",
       render: (input: PanelInput) =>
-        input?.name === "jev-status" ? (
+        input?.name === "decision-status" ? (
           <Panel store={store} audit={audit} rank={rank} context={context} panel={input} />
         ) : null,
     })

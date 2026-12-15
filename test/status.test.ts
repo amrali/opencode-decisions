@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { AuditEntry } from "../src/audit"
-import type { JevStatusInfo } from "../src/rpc"
+import type { DecisionStatusInfo } from "../src/rpc"
 import {
   effectiveModel,
   eventStats,
@@ -18,7 +18,7 @@ function audit(partial: Partial<AuditEntry> & { id: string; tone: AuditEntry["to
   }
 }
 
-const STATUS: JevStatusInfo = {
+const STATUS: DecisionStatusInfo = {
   provider: "opencode",
   endpoint: "https://opencode.ai/inference/systemone/v1/systemone",
   model: "jev-1.13-free",
@@ -28,7 +28,7 @@ const STATUS: JevStatusInfo = {
   models: [
     { id: "jev-1.13-free" },
     { id: "jev-1.13" },
-    { id: "jev-broken", fault: "404 unknown model" },
+    { id: "decision-broken", fault: "404 unknown model" },
   ],
   features: [
     { name: "screen", state: "on · annotate/notice · webfetch,websearch" },
@@ -119,7 +119,7 @@ describe("statusSections", () => {
     expect(text).toContain("usable: opencode/fast, opencode/cheap")
     expect(text).toContain("excluded (shared with the default pool): opencode/fast")
     expect(text).toContain("deployment: FAULT - 401 unauthorized")
-    expect(text).toContain("event channel: on (jev-config rpc)")
+    expect(text).toContain("event channel: on (decision-config rpc)")
     expect(text).toContain("screen: on · annotate/notice")
     expect(text).toContain("severity: ok 0 · warn 0 · error 1 · info 0 (1 events)")
     expect(text).toContain("last error:")

@@ -1,5 +1,5 @@
 // Find cascade tests: pure primitives plus one integration run over a temp
-// workspace with a scripted judge (no live jev, no plugin host).
+// workspace with a scripted judge (no live decision, no plugin host).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import * as fs from "node:fs/promises"
@@ -131,7 +131,7 @@ describe("report formatting", () => {
       windowErrors: 2,
       hits: [{ path: "src/pipeline.ts", heat: 0.92, lines: [12, 24], excerpt: "const scheduler = start()" }],
     })
-    expect(report).toContain("jev_find(orchestration)")
+    expect(report).toContain("decision_find(orchestration)")
     expect(report).toContain("src/pipeline.ts")
     expect(report).toContain("heat 0.92")
     expect(report).toContain("lines 12-24")
@@ -160,11 +160,11 @@ describe("report formatting", () => {
 let workspace = ""
 
 beforeAll(async () => {
-  workspace = await fs.mkdtemp(path.join("/tmp/opencode", "jev-find-test-"))
+  workspace = await fs.mkdtemp(path.join("/tmp/opencode", "decision-find-test-"))
   await fs.mkdir(path.join(workspace, "src"), { recursive: true })
   await fs.mkdir(path.join(workspace, "docs"), { recursive: true })
   await fs.writeFile(
-    path.join(workspace, "src", "jev-scheduler.ts"),
+    path.join(workspace, "src", "decision-scheduler.ts"),
     [
       "// scheduler entrypoint",
       "",
@@ -187,7 +187,7 @@ beforeAll(async () => {
     [
       "# pipeline design notes",
       "",
-      "The orchestration pipeline is scheduled in src/jev-scheduler.ts.",
+      "The orchestration pipeline is scheduled in src/decision-scheduler.ts.",
       "Nothing else matters here.",
     ].join("\n"),
   )
@@ -224,8 +224,8 @@ describe("runFind integration", () => {
     const report = await runFind(makeDeps(), "how is the orchestration pipeline scheduled?")
     // Both relevant files score 0.94; docs ranks first (name-score tiebreak).
     expect(report).toContain("docs/pipeline-design.md - heat 0.94 (lines 1-4)")
-    expect(report).toMatch(/src\/jev-scheduler\.ts - heat 0\.94 \(lines 1-10\)/)
-    expect(report).toContain("The orchestration pipeline is scheduled in src/jev-scheduler.ts.")
+    expect(report).toMatch(/src\/decision-scheduler\.ts - heat 0\.94 \(lines 1-10\)/)
+    expect(report).toContain("The orchestration pipeline is scheduled in src/decision-scheduler.ts.")
     expect(report).not.toContain("src/unrelated.ts")
     expect(report).not.toContain(".env")
     expect(report).not.toContain("SECRET=never-selected")
@@ -243,8 +243,8 @@ describe("runFind integration", () => {
       throw new Error("endpoint down")
     }
     const report = await runFind(deps, "pipeline scheduling")
-    expect(report).toContain("jev unavailable")
-    expect(report).toContain("src/jev-scheduler.ts")
+    expect(report).toContain("decision unavailable")
+    expect(report).toContain("src/decision-scheduler.ts")
   })
 
   test("unknown workspace root is reported", async () => {

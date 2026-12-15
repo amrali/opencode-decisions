@@ -39,14 +39,14 @@ const CATALOG = {
   providers: {
     opencode: {
       name: "OpenCode",
-      models: { "jev-1.13-free": { name: "Jev Free", type: "decision", provider: { api: "https://console.test/api" } } },
+      models: { "jev-1.13-free": { name: "Decision Free", type: "decision", provider: { api: "https://console.test/api" } } },
     },
   },
 }
 
 describe("host store-change events", () => {
   test("credential.updated forces a fresh store read on the next judgment", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "jev-store-event-"))
+    const dir = mkdtempSync(join(tmpdir(), "decision-store-event-"))
     SCRATCH.push(dir)
     const dataDir = join(dir, "opencode")
     mkdirSync(dataDir, { recursive: true })
@@ -60,7 +60,7 @@ describe("host store-change events", () => {
     db.query("INSERT INTO auth (id, payload) VALUES (?, ?)").run("opencode", row(first))
     db.close()
 
-    pinEnv({ PATH: "", XDG_DATA_HOME: dir, JEV_MODEL: undefined, OPENCODE_BIN: "/bin/false" })
+    pinEnv({ PATH: "", XDG_DATA_HOME: dir, DECISION_MODEL: undefined, OPENCODE_BIN: "/bin/false" })
     const prevFetch = globalThis.fetch
     const authHeaders: Array<string | undefined> = []
     globalThis.fetch = (async (url: any, init: any) => {
@@ -142,7 +142,7 @@ describe("host store-change events", () => {
     let cleanup: (() => void) | undefined = undefined
     try {
       cleanup = await (plugin as any).setup(ctx)
-      const decide = registeredTools.find((t) => t?.name === "decide")
+      const decide = registeredTools.find((t) => t?.name === "judge")
       const ask = (state: string) =>
         decide.execute(
           { summary: "probe", state, questions: [{ id: "probe", type: "noul", instructions: "ok?" }] },

@@ -9,7 +9,7 @@ import {
   CONSOLE_SYSTEMONE,
   DECISION_CATALOG_URL,
   PICKER_DEFAULT_MODELS,
-  jevUserError,
+  decisionUserError,
   normalizePickerModels,
   parseDecisionIndex,
   surfaceTitle,
@@ -22,7 +22,7 @@ import {
 // provider.api. Slice keys: providers at the root, model records marked
 // type:"decision".
 const CATALOG_FIXTURE = {
-  models: { "typesafe/jev-latest": { id: "typesafe/jev-latest", type: "decision" } },
+  models: { "typesafe/decision-latest": { id: "typesafe/decision-latest", type: "decision" } },
   providers: {
     opencode: {
       id: "opencode",
@@ -34,16 +34,16 @@ const CATALOG_FIXTURE = {
         "jev-1.13": {
           id: "jev-1.13",
           type: "decision",
-          name: "Jev 1.13",
+          name: "Decision 1.13",
           structured_output: true,
           cost: { input: 0.042, output: 0 },
-          canonical_model_id: "typesafe/jev-latest",
+          canonical_model_id: "typesafe/decision-latest",
           provider: { npm: "@ai-sdk/typesafe-ai", api: "https://opencode.ai/inference/systemone/v1" },
         },
         "jev-1.13-free": {
           id: "jev-1.13-free",
           type: "decision",
-          name: "Jev 1.13 Free",
+          name: "Decision 1.13 Free",
           cost: { input: 0, output: 0 },
           provider: { npm: "@ai-sdk/typesafe-ai", api: "https://opencode.ai/inference/systemone/v1" },
         },
@@ -86,8 +86,8 @@ describe("parseDecisionIndex", () => {
   test("provider and decision-model display names are kept for the picker", () => {
     expect(index.opencode?.name).toBe("OpenCode")
     expect(index.opencode?.names).toEqual({
-      "jev-1.13": "Jev 1.13",
-      "jev-1.13-free": "Jev 1.13 Free",
+      "jev-1.13": "Decision 1.13",
+      "jev-1.13-free": "Decision 1.13 Free",
     })
     expect(index.greenpt?.name).toBe("GreenPT")
     expect(index.greenpt?.names).toEqual({ metis: "Metis" })
@@ -178,49 +178,49 @@ describe("expired Console API key 401 class", () => {
     "This API key has expired. Create a new API key in OpenCode Console and replace it in your client or secret store. Signing in again will not renew this key."
 
   test("the endpoint's field-reported diagnostic gets the replace-the-key remedy", () => {
-    expect(jevUserError(`jev: 401 - ${LIVE_EXPIRED}`)?.title).toBe(
-      "jev: the Console API key expired (401) - create a new one in the OpenCode Console and replace it in your store (`opencode auth login` will not renew API keys)",
+    expect(decisionUserError(`decision: 401 - ${LIVE_EXPIRED}`)?.title).toBe(
+      "decision: the Console API key expired (401) - create a new one in the OpenCode Console and replace it in your store (`opencode auth login` will not renew API keys)",
     )
   })
 
   test("the will-not-renew wording alone classes the same way", () => {
-    expect(jevUserError("jev: 401 - Signing in again will not renew this key")?.title).toContain(
+    expect(decisionUserError("decision: 401 - Signing in again will not renew this key")?.title).toContain(
       "create a new one in the OpenCode Console",
     )
   })
 
   test("surfaced titles polish through the screen-failure wrap too", () => {
     expect(
-      surfaceTitle(`screen unavailable for webfetch: jev: 401 - ${LIVE_EXPIRED}`),
+      surfaceTitle(`screen unavailable for webfetch: decision: 401 - ${LIVE_EXPIRED}`),
     ).toContain("create a new one in the OpenCode Console")
   })
 
   test("the plain 401 (session) keeps its existing retry title", () => {
-    expect(jevUserError("jev: 401 - credential rejected")?.title).toBe(
-      "jev: credential rejected (401) - expired session? run `opencode auth login` again",
+    expect(decisionUserError("decision: 401 - credential rejected")?.title).toBe(
+      "decision: credential rejected (401) - expired session? run `opencode auth login` again",
     )
   })
 })
 
 describe("legacy auth.json store expired-key class", () => {
   const LEGACY_MARKER =
-    " (the key is the legacy auth.json store entry - delete its stale opencode/opencode-go entries so the CLI store's Console session serves jev)"
+    " (the key is the legacy auth.json store entry - delete its stale opencode/opencode-go entries so the CLI store's Console session serves decision)"
 
   test("a marked expired-key message gets the delete-the-legacy-entries remedy", () => {
-    expect(jevUserError(`jev: 401 - This API key has expired.${LEGACY_MARKER}`)?.title).toBe(
-      "jev: the stored auth.json key expired (401) - delete the stale opencode/opencode-go entries in ~/.local/share/opencode/auth.json so the live Console session serves jev",
+    expect(decisionUserError(`decision: 401 - This API key has expired.${LEGACY_MARKER}`)?.title).toBe(
+      "decision: the stored auth.json key expired (401) - delete the stale opencode/opencode-go entries in ~/.local/share/opencode/auth.json so the live Console session serves decision",
     )
   })
 
   test("the marker wins over the generic create-a-new-key wording", () => {
     const generic =
-      "jev: 401 - This API key has expired. Create a new API key in OpenCode Console and replace it in your client or secret store. Signing in again will not renew this key."
-    expect(jevUserError(`${generic}${LEGACY_MARKER}`)?.title).toContain("delete the stale")
+      "decision: 401 - This API key has expired. Create a new API key in OpenCode Console and replace it in your client or secret store. Signing in again will not renew this key."
+    expect(decisionUserError(`${generic}${LEGACY_MARKER}`)?.title).toContain("delete the stale")
   })
 
   test("unmarked messages keep the generic remedy", () => {
     expect(
-      jevUserError("jev: 401 - This API key has expired. Signing in again will not renew this key.")?.title,
+      decisionUserError("decision: 401 - This API key has expired. Signing in again will not renew this key.")?.title,
     ).not.toContain("auth.json")
   })
 })

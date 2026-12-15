@@ -20,7 +20,7 @@ const savedEnv = {
   OPENCODE_BIN: process.env.OPENCODE_BIN,
   XDG_DATA_HOME: process.env.XDG_DATA_HOME,
 }
-// No JEV_ENDPOINT any more: a fetch stub failing like a refused port keeps
+// No DECISION_ENDPOINT any more: a fetch stub failing like a refused port keeps
 // the deployment offline (discovery fails -> baked Console route; the init
 // ping fails -> judged features fault closed, no network).
 const OFFLINE_FETCH = globalThis.fetch
@@ -28,7 +28,7 @@ globalThis.fetch = (async () => {
   throw new Error("fetch failed: ECONNREFUSED")
 }) as unknown as typeof globalThis.fetch
 process.env.OPENCODE_BIN = "/bin/false"
-process.env.XDG_DATA_HOME = `/tmp/jev-gate-${process.pid}`
+process.env.XDG_DATA_HOME = `/tmp/decision-gate-${process.pid}`
 
 interface HostOptions {
   providerList?: any[] | (() => any[])
@@ -76,7 +76,7 @@ function makeHost(opts: HostOptions = {}) {
       screen: { enabled: false },
       routes: opts.routes ?? { default: { candidates: ["opencode/cheap"] } },
     },
-    location: { directory: "/tmp/jev-provider-gate" },
+    location: { directory: "/tmp/decision-provider-gate" },
     app: { version: "0.0.0-test" },
     storage: {
       get: async () => undefined,

@@ -8,7 +8,7 @@
 // this file reads the real endpoint and pins what both sides depend on.
 //
 // Opt-in like test/route-live.test.ts: run with
-//   JEV_LIVE=1 bun test ./test/go-limits-live.test.ts
+//   DECISION_LIVE=1 bun test ./test/go-limits-live.test.ts
 // No credential is needed - the endpoint is public - unlike route-live's
 // judged POSTs, so this file is safe to run on its own.
 
@@ -21,7 +21,7 @@ import {
   type GoPlan,
 } from "../src/logic"
 
-const RUN = process.env.JEV_LIVE === "1"
+const RUN = process.env.DECISION_LIVE === "1"
 const TIMEOUT = 30_000
 
 describe.skipIf(!RUN)("live Go allowance source", () => {

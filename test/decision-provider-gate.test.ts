@@ -1,5 +1,5 @@
 // Runtime test: decision models are discovered from the OpenCode provider
-// registry, including custom providers, and are offered in /jev-models only
+// registry, including custom providers, and are offered in /decision-models only
 // for providers the host still serves. The host's enabled_providers /
 // provider.use allowlist hides a denied provider's models from the picker,
 // while a registry without the activation shape decides nothing (fail open).
@@ -67,7 +67,7 @@ async function boot(
   registry: unknown = REGISTRY,
   modelList: unknown = { data: [] },
 ) {
-  const home = mkdtempSync(join(tmpdir(), "jev-decision-discovery-"))
+  const home = mkdtempSync(join(tmpdir(), "decision-decision-discovery-"))
   SCRATCH.push(home)
   pinEnv({
     PATH: "",
@@ -99,7 +99,7 @@ async function boot(
         return {}
       },
     },
-    location: { directory: "/tmp/jev-decision-discovery", workspaceID: "ws_test" },
+    location: { directory: "/tmp/decision-decision-discovery", workspaceID: "ws_test" },
     tool: { transform: toolTransform, hook: async () => () => undefined },
     model: {
       transform: transformNs,
@@ -140,8 +140,8 @@ async function boot(
     client: {},
   }
   await (plugin as any).setup(ctx)
-  const rpc = registeredRpc.find((r) => r.descriptor?.id === "jev-config")
-  const decide = registeredTools.find((t) => t?.name === "decide")
+  const rpc = registeredRpc.find((r) => r.descriptor?.id === "decision-config")
+  const decide = registeredTools.find((t) => t?.name === "judge")
   expect(rpc).toBeDefined()
   expect(decide).toBeDefined()
   return { describe: rpc!.methods.describe, set: rpc!.methods.set, decide, storage, catalogCalls, providerCalls }
@@ -225,9 +225,9 @@ describe("configured decision providers (fake host, no network)", () => {
     try {
       const host = await boot()
       await host.describe({ sessionID: "ses_x" })
-      expect(host.providerCalls.every((c: any) => c?.location?.directory === "/tmp/jev-decision-discovery")).toBe(true)
+      expect(host.providerCalls.every((c: any) => c?.location?.directory === "/tmp/decision-decision-discovery")).toBe(true)
       const gateCall = host.catalogCalls.find((c: any) => (c?.types ?? []).includes("decision"))
-      expect(gateCall?.location?.directory).toBe("/tmp/jev-decision-discovery")
+      expect(gateCall?.location?.directory).toBe("/tmp/decision-decision-discovery")
     } finally {
       restore()
     }

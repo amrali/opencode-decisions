@@ -15,7 +15,7 @@ const models: PickerModelRef[] = [
   { id: "local/delta", name: "Delta", group: "Acme" },
 ]
 
-describe("/jev-models dialog rows", () => {
+describe("/decision-models dialog rows", () => {
   test("groups are Favorites, Recent, then providers in the native order", () => {
     const rows = pickerRows(models, ["opencode/beta"], ["opencode-go/alpha", "opencode/zeta"], "opencode/beta")
     expect(rows.map((row) => (row.kind === "header" ? `H:${row.label}` : row.kind === "blank" ? "" : row.id))).toEqual([

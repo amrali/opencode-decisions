@@ -33,7 +33,7 @@ globalThis.fetch = (async (url: any, init: any) => {
 }) as unknown as typeof globalThis.fetch
 process.env.OPENCODE_BIN = "/bin/false"
 const SAVED_XDG = process.env.XDG_DATA_HOME
-process.env.XDG_DATA_HOME = `/tmp/jev-nostore-${process.pid}`
+process.env.XDG_DATA_HOME = `/tmp/decision-nostore-${process.pid}`
 
 const AUTO = { providerID: "opencode-decisions", id: "auto" }
 const SESSION = "ses_rest"
@@ -59,13 +59,13 @@ function makeHost(opts: { catalog?: any[]; candidates?: string[]; compaction?: b
   const ctx: any = {
     options: {
       screen: { enabled: false },
-      // Pin a resolvable judgment ref; other test files may leave JEV_MODEL set.
+      // Pin a resolvable judgment ref; other test files may leave DECISION_MODEL set.
       model: "opencode/jev-1.13-free",
       ...(opts.effort ? { effort: opts.effort } : {}),
       routes: { default: { candidates: opts.candidates ?? ["munito/cheap"] } },
       ...(opts.compaction ? { compaction: { enabled: true } } : {}),
     },
-    location: { directory: "/tmp/jev-rest-reset" },
+    location: { directory: "/tmp/decision-rest-reset" },
     app: { version: "2.5.1-test" },
     storage: {
       get: async (key: string) => store.get(key),
@@ -231,7 +231,7 @@ describe("rest on the routed pick", () => {
   test("a judged same-provider pick applies through the resolve hook, without a switch row", async () => {
     // The stub must answer setup's availability ping too: a fault there fails
     // every later judged call closed. A fake CLI supplies the judgment key.
-    const cliDir = mkdtempSync(join(tmpdir(), "jev-judge-cli-"))
+    const cliDir = mkdtempSync(join(tmpdir(), "decision-judge-cli-"))
     const cliBin = join(cliDir, "opencode")
     writeFileSync(
       cliBin,
@@ -285,7 +285,7 @@ describe("rest on the routed pick", () => {
   })
 
   test("a held effort change survives dedup against a cached variant", async () => {
-    const cliDir = mkdtempSync(join(tmpdir(), "jev-cache-effort-cli-"))
+    const cliDir = mkdtempSync(join(tmpdir(), "decision-cache-effort-cli-"))
     const cliBin = join(cliDir, "opencode")
     writeFileSync(
       cliBin,
@@ -347,7 +347,7 @@ describe("rest on the routed pick", () => {
   })
 
   test("a held effort differing from the selection variant is applied and stays owned", async () => {
-    const cliDir = mkdtempSync(join(tmpdir(), "jev-cache-effort-b-cli-"))
+    const cliDir = mkdtempSync(join(tmpdir(), "decision-cache-effort-b-cli-"))
     const cliBin = join(cliDir, "opencode")
     writeFileSync(
       cliBin,
@@ -410,7 +410,7 @@ describe("rest on the routed pick", () => {
   })
 
   test("a held effort on a different same-provider cached pick is applied", async () => {
-    const cliDir = mkdtempSync(join(tmpdir(), "jev-cache-effort-c-cli-"))
+    const cliDir = mkdtempSync(join(tmpdir(), "decision-cache-effort-c-cli-"))
     const cliBin = join(cliDir, "opencode")
     writeFileSync(
       cliBin,
@@ -495,7 +495,7 @@ describe("rest on the routed pick", () => {
   })
 
   test("effort-only routing on a hand-picked model still switches the variant", async () => {
-    const cliDir = mkdtempSync(join(tmpdir(), "jev-effort-cli-"))
+    const cliDir = mkdtempSync(join(tmpdir(), "decision-effort-cli-"))
     const cliBin = join(cliDir, "opencode")
     writeFileSync(
       cliBin,

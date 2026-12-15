@@ -1,16 +1,16 @@
 import { describe, expect, mock, test } from "bun:test"
-import { jevModelTag } from "../src/logic"
+import { decisionModelTag } from "../src/logic"
 import {
-  JEV_FAVORITES_STORE_KEY,
-  JEV_MODEL_STORE_KEY,
-  JEV_RECENT_STORE_KEY,
-  type JevFavoritesStore,
-  type JevModelStore,
-  type JevRecentStore,
+  DECISION_FAVORITES_STORE_KEY,
+  DECISION_MODEL_STORE_KEY,
+  DECISION_RECENT_STORE_KEY,
+  type DecisionFavoritesStore,
+  type DecisionModelStore,
+  type DecisionRecentStore,
 } from "../src/rpc"
 
 // The TUI plugin setup dynamically imports the solid-JSX modules; stub them
-// so tests never touch a JSX transform. footer-jev-model doubles as the
+// so tests never touch a JSX transform. footer-decision-model doubles as the
 // picker's current-session source (sessionHolder).
 const sessionHolder = { current: undefined as string | undefined }
 // The live dialog is a JSX component; tests drive its controller instead of
@@ -38,7 +38,7 @@ mock.module("../src/status-panel.tsx", () => ({
   default: { id: "stub.status", setup: async () => async () => {} },
   statusRefresh: { current: undefined },
 }))
-mock.module("../src/footer-jev-model.tsx", () => ({
+mock.module("../src/footer-decision-model.tsx", () => ({
   default: { id: "stub.model", setup: async () => async () => {} },
   sessionHolder,
 }))
@@ -58,7 +58,7 @@ function flush(ms = 1): Promise<void> {
 // (an object parameter bag) means "rpc present".
 function makeContext(overrides: { rpc?: boolean | object; dialog?: boolean; customDialog?: boolean }) {
   const toasts: ToastRow[] = []
-  const stores = new Map<string, { value: JevModelStore; writes: number }>()
+  const stores = new Map<string, { value: DecisionModelStore; writes: number }>()
   const selectCalls: any[] = []
   const dialogClears: number[] = []
   const rpcDefinitions: unknown[] = []
@@ -105,7 +105,7 @@ function makeContext(overrides: { rpc?: boolean | object; dialog?: boolean; cust
         : {}),
     },
     storage: {
-      store: (_key: string, options: { initial: JevModelStore }) => {
+      store: (_key: string, options: { initial: DecisionModelStore }) => {
         let entry = stores.get(_key)
         if (!entry) {
           entry = { value: options.initial, writes: 0 }
@@ -113,7 +113,7 @@ function makeContext(overrides: { rpc?: boolean | object; dialog?: boolean; cust
         }
         return [
           entry.value,
-          (updater: (draft: JevModelStore) => void) => {
+          (updater: (draft: DecisionModelStore) => void) => {
             entry!.writes++
             updater(entry!.value)
           },
@@ -166,12 +166,12 @@ async function setupCommand(overrides: Parameters<typeof makeContext>[0]) {
   const parts = makeContext(overrides)
   const tui = (await import("../src/tui.ts")).default
   parts.context.cleanup = await tui.setup(parts.context)
-  const command = parts.context.__commands.find((c: any) => c.id === "jev.model")
+  const command = parts.context.__commands.find((c: any) => c.id === "decision.model")
   expect(command).toBeDefined()
   return { ...parts, command }
 }
 
-describe("/jev-models picker", () => {
+describe("/decision-models picker", () => {
   test("without the rpc client it toasts the remedy", async () => {
     const harness = await setupCommand({ rpc: false, dialog: true })
     harness.command.run("")
@@ -195,7 +195,7 @@ describe("/jev-models picker", () => {
 
   test("the command takes no arguments so enter opens the dialog directly", async () => {
     const harness = await setupCommand({ rpc: {}, dialog: true })
-    expect(harness.command.slash).toEqual({ name: "jev-models" })
+    expect(harness.command.slash).toEqual({ name: "decision-models" })
     await harness.context.cleanup()
   })
 
@@ -207,8 +207,8 @@ describe("/jev-models picker", () => {
     expect(harness.calls.set).toEqual([{ sessionID: "s1", model: "jev-1.13" }])
     expect(harness.calls.reset.length).toBe(0)
     expect(harness.toasts.at(-1)!.variant).toBe("success")
-    expect(harness.toasts.at(-1)!.message).toBe(`Decision model for this session: ${jevModelTag("jev-1.13")}`)
-    const label = harness.stores.get(JEV_MODEL_STORE_KEY)!
+    expect(harness.toasts.at(-1)!.message).toBe(`Decision model for this session: ${decisionModelTag("jev-1.13")}`)
+    const label = harness.stores.get(DECISION_MODEL_STORE_KEY)!
     expect(label.value.sessions?.["s1"]).toBe("jev-1.13")
     await harness.context.cleanup()
   })
@@ -217,12 +217,12 @@ describe("/jev-models picker", () => {
     const harness = await setupCommand({ rpc: {}, dialog: true })
     sessionHolder.current = "s1"
     harness.setSetResult({ ok: false, message: "404 unknown model" })
-    harness.command.run("jev-x")
+    harness.command.run("decision-x")
     await flush()
-    expect(harness.calls.set).toEqual([{ sessionID: "s1", model: "jev-x" }])
+    expect(harness.calls.set).toEqual([{ sessionID: "s1", model: "decision-x" }])
     expect(harness.toasts.at(-1)!.variant).toBe("error")
     expect(harness.toasts.at(-1)!.message).toContain("404 unknown model")
-    const label = harness.stores.get(JEV_MODEL_STORE_KEY)!
+    const label = harness.stores.get(DECISION_MODEL_STORE_KEY)!
     expect(label.value.sessions?.["s1"]).toBeUndefined()
     await harness.context.cleanup()
   })
@@ -233,7 +233,7 @@ describe("/jev-models picker", () => {
     harness.command.run("reset")
     await flush()
     expect(harness.calls.reset).toEqual([{ sessionID: "s1" }])
-    expect(harness.stores.get(JEV_MODEL_STORE_KEY)!.value.sessions?.["s1"]).toBe("")
+    expect(harness.stores.get(DECISION_MODEL_STORE_KEY)!.value.sessions?.["s1"]).toBe("")
     await harness.context.cleanup()
   })
 
@@ -244,9 +244,9 @@ describe("/jev-models picker", () => {
       base: "jev-1.13-free",
       pick: "opencode/jev-1.13",
       models: [
-        { id: "opencode/jev-1.13-free", name: "Jev 1.13 Free", group: "OpenCode" },
-        { id: "opencode/jev-1.13", name: "Jev 1.13", group: "OpenCode" },
-        { id: "opencode-go/jev-broken", name: "Go Jev", group: "OpenCode Go", fault: "401 unauthorized" },
+        { id: "opencode/jev-1.13-free", name: "Decision 1.13 Free", group: "OpenCode" },
+        { id: "opencode/jev-1.13", name: "Decision 1.13", group: "OpenCode" },
+        { id: "opencode-go/decision-broken", name: "Go Decision", group: "OpenCode Go", fault: "401 unauthorized" },
       ],
     })
     harness.command.run("")
@@ -254,21 +254,21 @@ describe("/jev-models picker", () => {
     expect(harness.calls.describe).toEqual([{ sessionID: "s1" }])
     const dialogInput = harness.selectCalls.at(-1)!
     expect(dialogInput.options).toEqual([
-      { title: "Jev 1.13 Free", value: "opencode/jev-1.13-free", category: "OpenCode" },
-      { title: "Jev 1.13", value: "opencode/jev-1.13", category: "OpenCode" },
+      { title: "Decision 1.13 Free", value: "opencode/jev-1.13-free", category: "OpenCode" },
+      { title: "Decision 1.13", value: "opencode/jev-1.13", category: "OpenCode" },
       {
-        title: "Go Jev",
-        value: "opencode-go/jev-broken",
+        title: "Go Decision",
+        value: "opencode-go/decision-broken",
         category: "OpenCode Go",
         description: "no: 401 unauthorized",
       },
     ])
     expect(dialogInput.current).toBe("opencode/jev-1.13")
     // Search results are flat: the provider rides beside the display name.
-    expect(dialogInput.search("go jev", dialogInput.options)).toEqual([
+    expect(dialogInput.search("go decision", dialogInput.options)).toEqual([
       {
-        title: "Go Jev",
-        value: "opencode-go/jev-broken",
+        title: "Go Decision",
+        value: "opencode-go/decision-broken",
         category: undefined,
         description: "OpenCode Go · no: 401 unauthorized",
       },
@@ -278,13 +278,13 @@ describe("/jev-models picker", () => {
 
     // ctrl+f stars the selected ref in the favorites store and says so
     await dialogInput.actions[0].onTrigger("opencode/jev-1.13-free")
-    expect((harness.stores.get(JEV_FAVORITES_STORE_KEY)!.value as JevFavoritesStore).favorites).toEqual([
+    expect((harness.stores.get(DECISION_FAVORITES_STORE_KEY)!.value as DecisionFavoritesStore).favorites).toEqual([
       "opencode/jev-1.13-free",
     ])
-    expect(harness.toasts.at(-1)!.message).toContain("Starred Jev 1.13 Free")
+    expect(harness.toasts.at(-1)!.message).toContain("Starred Decision 1.13 Free")
     await dialogInput.actions[0].onTrigger("opencode/jev-1.13-free")
-    expect((harness.stores.get(JEV_FAVORITES_STORE_KEY)!.value as JevFavoritesStore).favorites).toEqual([])
-    expect(harness.toasts.at(-1)!.message).toContain("Unstarred Jev 1.13 Free")
+    expect((harness.stores.get(DECISION_FAVORITES_STORE_KEY)!.value as DecisionFavoritesStore).favorites).toEqual([])
+    expect(harness.toasts.at(-1)!.message).toContain("Unstarred Decision 1.13 Free")
 
     // escaping without a pick changes nothing
     harness.setPickValue(undefined)
@@ -299,14 +299,14 @@ describe("/jev-models picker", () => {
     harness.setDescribe({
       base: "opencode/jev-1.13-free",
       models: [
-        { id: "opencode/jev-a", name: "Alpha", group: "OpenCode" },
-        { id: "opencode/jev-b", name: "Beta", group: "OpenCode" },
-        { id: "opencode-go/jev-c", name: "Gamma", group: "OpenCode Go" },
+        { id: "opencode/decision-a", name: "Alpha", group: "OpenCode" },
+        { id: "opencode/decision-b", name: "Beta", group: "OpenCode" },
+        { id: "opencode-go/decision-c", name: "Gamma", group: "OpenCode Go" },
       ],
     })
     harness.setPickValue(undefined)
-    const store = harness.stores.get(JEV_FAVORITES_STORE_KEY)!
-    ;(store.value as JevFavoritesStore).favorites = ["opencode-go/jev-c"]
+    const store = harness.stores.get(DECISION_FAVORITES_STORE_KEY)!
+    ;(store.value as DecisionFavoritesStore).favorites = ["opencode-go/decision-c"]
     harness.context.theme = { text: { action: { primary: { focused: "blue" } } } }
     harness.command.run("")
     await flush(2)
@@ -314,29 +314,29 @@ describe("/jev-models picker", () => {
     expect(dialogInput.options).toEqual([
       {
         title: "Gamma",
-        value: "opencode-go/jev-c",
+        value: "opencode-go/decision-c",
         category: "Favorites",
         description: "OpenCode Go",
         footer: "*",
         footerColor: "blue",
       },
-      { title: "Alpha", value: "opencode/jev-a", category: "OpenCode" },
-      { title: "Beta", value: "opencode/jev-b", category: "OpenCode" },
+      { title: "Alpha", value: "opencode/decision-a", category: "OpenCode" },
+      { title: "Beta", value: "opencode/decision-b", category: "OpenCode" },
     ])
     // the fallback search orders hits like the live dialog's fuzzy search
     // (relevance, ties keep the option order), and favorites carry the
     // provider as muted text instead of a "(Favorite)" label
-    const hits = dialogInput.search("jev", dialogInput.options)
+    const hits = dialogInput.search("decision", dialogInput.options)
     // relevance order over the deployment's models (ties keep model order),
     // not the favorites-first grouped order
     expect(hits.map((o: any) => o.value)).toEqual([
-      "opencode/jev-a",
-      "opencode/jev-b",
-      "opencode-go/jev-c",
+      "opencode/decision-a",
+      "opencode/decision-b",
+      "opencode-go/decision-c",
     ])
     expect(hits[0]).toEqual({
       title: "Alpha",
-      value: "opencode/jev-a",
+      value: "opencode/decision-a",
       category: undefined,
       description: "OpenCode",
       footer: undefined,
@@ -350,7 +350,7 @@ describe("/jev-models picker", () => {
     sessionHolder.current = "s1"
     harness.setDescribe({
       base: "jev-1.13-free",
-      models: [{ id: "opencode/jev-1.13-free", name: "Jev 1.13 Free", group: "OpenCode" }],
+      models: [{ id: "opencode/jev-1.13-free", name: "Decision 1.13 Free", group: "OpenCode" }],
     })
     harness.setPickValue(undefined)
     harness.command.run("")
@@ -366,7 +366,7 @@ describe("/jev-models picker", () => {
     harness.command.run("")
     await flush(2)
     expect(harness.calls.set).toEqual([{ sessionID: "s1", model: "jev-1.13-free" }])
-    expect(harness.stores.get(JEV_MODEL_STORE_KEY)!.value.sessions?.["s1"]).toBe("jev-1.13-free")
+    expect(harness.stores.get(DECISION_MODEL_STORE_KEY)!.value.sessions?.["s1"]).toBe("jev-1.13-free")
     await harness.context.cleanup()
   })
 
@@ -381,7 +381,7 @@ describe("/jev-models picker", () => {
     await action.onTrigger()
     expect(harness.calls.reset).toEqual([{ sessionID: "s1" }])
     expect(harness.dialogClears.length).toBe(1)
-    expect(harness.stores.get(JEV_MODEL_STORE_KEY)!.value.sessions?.["s1"]).toBe("")
+    expect(harness.stores.get(DECISION_MODEL_STORE_KEY)!.value.sessions?.["s1"]).toBe("")
     await harness.context.cleanup()
   })
 
@@ -389,22 +389,22 @@ describe("/jev-models picker", () => {
     const harness = await setupCommand({ rpc: {}, dialog: true, customDialog: true })
     sessionHolder.current = "s1"
     harness.setDescribe({
-      base: "jev-b",
+      base: "decision-b",
       models: [
-        { id: "opencode-go/jev-a", name: "A", group: "OpenCode Go" },
-        { id: "opencode/jev-b", name: "B", group: "OpenCode" },
+        { id: "opencode-go/decision-a", name: "A", group: "OpenCode Go" },
+        { id: "opencode/decision-b", name: "B", group: "OpenCode" },
       ],
     })
-    customDialog.pick = "opencode/jev-b"
+    customDialog.pick = "opencode/decision-b"
     customDialog.reset = false
     harness.command.run("")
     await flush(2)
     expect(customDialog.props.models.length).toBe(2)
-    expect(customDialog.props.current).toBe("opencode/jev-b")
+    expect(customDialog.props.current).toBe("opencode/decision-b")
     expect(customDialog.props.canReset).toBe(false)
-    expect(harness.calls.set).toEqual([{ sessionID: "s1", model: "opencode/jev-b" }])
-    const recent = harness.stores.get(JEV_RECENT_STORE_KEY)!.value as JevRecentStore
-    expect(recent.ids).toEqual(["opencode/jev-b"])
+    expect(harness.calls.set).toEqual([{ sessionID: "s1", model: "opencode/decision-b" }])
+    const recent = harness.stores.get(DECISION_RECENT_STORE_KEY)!.value as DecisionRecentStore
+    expect(recent.ids).toEqual(["opencode/decision-b"])
     customDialog.pick = undefined
     await harness.context.cleanup()
   })
@@ -412,14 +412,14 @@ describe("/jev-models picker", () => {
   test("the live dialog's reset clears the pin without a pick", async () => {
     const harness = await setupCommand({ rpc: {}, dialog: true, customDialog: true })
     sessionHolder.current = "s1"
-    harness.setDescribe({ base: "jev-1.13-free", pick: "jev-1.13", models: [{ id: "jev-1.13", name: "Jev" }] })
+    harness.setDescribe({ base: "jev-1.13-free", pick: "jev-1.13", models: [{ id: "jev-1.13", name: "Decision" }] })
     customDialog.reset = true
     harness.command.run("")
     await flush(2)
     expect(customDialog.props.canReset).toBe(true)
     expect(harness.calls.reset).toEqual([{ sessionID: "s1" }])
     expect(harness.calls.set.length).toBe(0)
-    expect((harness.stores.get(JEV_MODEL_STORE_KEY)!.value as JevModelStore).sessions?.["s1"]).toBe("")
+    expect((harness.stores.get(DECISION_MODEL_STORE_KEY)!.value as DecisionModelStore).sessions?.["s1"]).toBe("")
     await harness.context.cleanup()
   })
 

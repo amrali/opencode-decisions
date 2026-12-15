@@ -88,8 +88,8 @@ function fakeHost() {
             id: "local",
             settings: { baseURL: "http://127.0.0.1:8792/v1", apiKey: "test-key" },
             models: {
-              "jev-primary": { name: "Primary", type: "decision" },
-              "jev-fb": { name: "Fallback", type: "decision" },
+              "decision-primary": { name: "Primary", type: "decision" },
+              "decision-fb": { name: "Fallback", type: "decision" },
             },
           },
         ],
@@ -119,11 +119,11 @@ function fakeHost() {
 
   const ctx: any = {
     options: {
-      model: "local/jev-primary",
-      fallbacks: ["local/jev-fb"],
+      model: "local/decision-primary",
+      fallbacks: ["local/decision-fb"],
       screen: { enabled: true, mode: "annotate", tools: "all" },
     },
-    location: { directory: "/tmp/jevtest" },
+    location: { directory: "/tmp/decisiontest" },
     client: undefined,
     tool: {
       transform: async (fn: any) => {
@@ -139,7 +139,7 @@ function fakeHost() {
 
 describe("fallback chain across judged calls (host runtime)", () => {
   test("an exhausted chain throws the demoted primary's diagnostic", async () => {
-    const home = mkdtempSync(join(tmpdir(), "jev-fallback-host-"))
+    const home = mkdtempSync(join(tmpdir(), "decision-fallback-host-"))
     SCRATCH.push(home)
     pinEnv({
       PATH: "",
@@ -173,14 +173,14 @@ describe("fallback chain across judged calls (host runtime)", () => {
         })
       }
       judgedByModel[body.model] = (judgedByModel[body.model] ?? 0) + 1
-      if (body.model === "jev-primary") {
+      if (body.model === "decision-primary") {
         return new Response(JSON.stringify({ message: "rate limited" }), {
           status: 429,
           headers: { "content-type": "application/json" },
         })
       }
       // The fallback answers the first judged call, 500s on the second.
-      if ((judgedByModel["jev-fb"] ?? 0) === 1) {
+      if ((judgedByModel["decision-fb"] ?? 0) === 1) {
         return new Response(JSON.stringify(reply(body.questions)), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -220,7 +220,7 @@ describe("fallback chain across judged calls (host runtime)", () => {
     expect(thrown).toContain("rate limited")
     expect(thrown).not.toContain("upstream error")
     // Both members were actually judged (no ping skip, no cache shortcut).
-    expect(judgedByModel["jev-primary"]).toBe(1)
-    expect(judgedByModel["jev-fb"]).toBe(2)
+    expect(judgedByModel["decision-primary"]).toBe(1)
+    expect(judgedByModel["decision-fb"]).toBe(2)
   })
 })

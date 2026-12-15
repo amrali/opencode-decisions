@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test"
 import {
   PICKER_DEFAULT_MODELS,
   describeModelRows,
-  effectiveJevModel,
-  jevModelTag,
+  effectiveDecisionModel,
+  decisionModelTag,
   normalizePickerModels,
   parseGoDecisionModels,
-  seedJevBaseLabel,
-  settleUnverifiedJevSession,
+  seedDecisionBaseLabel,
+  settleUnverifiedDecisionSession,
 } from "../src/logic"
 
 describe("OpenCode Go decision models", () => {
@@ -15,7 +15,7 @@ describe("OpenCode Go decision models", () => {
     const body = {
       data: [
         { id: "glm-5.3", type: "chat" },
-        { id: "jev-1.14", name: "Jev 1.14", type: "decision", api: { systemone: { base_url: "https://opencode.ai/inference/go/systemone/v1" } } },
+        { id: "jev-1.14", name: "Decision 1.14", type: "decision", api: { systemone: { base_url: "https://opencode.ai/inference/go/systemone/v1" } } },
         { id: "gemini-decision-1", type: "decision" },
         { type: "decision" },
       ],
@@ -23,7 +23,7 @@ describe("OpenCode Go decision models", () => {
     expect(parseGoDecisionModels(body)).toEqual({
       models: ["jev-1.14", "gemini-decision-1"],
       api: "https://opencode.ai/inference/go/systemone/v1",
-      names: { "jev-1.14": "Jev 1.14" },
+      names: { "jev-1.14": "Decision 1.14" },
     })
     expect(parseGoDecisionModels(null)).toEqual({ models: [] })
   })
@@ -31,12 +31,12 @@ describe("OpenCode Go decision models", () => {
   test("describeModelRows carries the picker display name and group", () => {
     expect(
       describeModelRows([
-        { id: "opencode/jev-1.13", name: "Jev 1.13", group: "OpenCode" },
-        "jev-x",
+        { id: "opencode/jev-1.13", name: "Decision 1.13", group: "OpenCode" },
+        "decision-x",
       ]),
     ).toEqual([
-      { id: "opencode/jev-1.13", name: "Jev 1.13", group: "OpenCode" },
-      { id: "jev-x" },
+      { id: "opencode/jev-1.13", name: "Decision 1.13", group: "OpenCode" },
+      { id: "decision-x" },
     ])
   })
 })
@@ -71,47 +71,47 @@ describe("normalizePickerModels", () => {
   })
 })
 
-describe("effectiveJevModel", () => {
+describe("effectiveDecisionModel", () => {
   test("a pin wins over the chain", () => {
-    expect(effectiveJevModel("jev-1.13", "jev-1.13-free")).toBe("jev-1.13")
+    expect(effectiveDecisionModel("jev-1.13", "jev-1.13-free")).toBe("jev-1.13")
   })
 
   test("whitespace-only/empty/absent pins resolve to the chain", () => {
-    expect(effectiveJevModel("   ", "chain")).toBe("chain")
-    expect(effectiveJevModel("", "chain")).toBe("chain")
-    expect(effectiveJevModel(undefined, "chain")).toBe("chain")
-    expect(effectiveJevModel(42, "chain")).toBe("chain")
+    expect(effectiveDecisionModel("   ", "chain")).toBe("chain")
+    expect(effectiveDecisionModel("", "chain")).toBe("chain")
+    expect(effectiveDecisionModel(undefined, "chain")).toBe("chain")
+    expect(effectiveDecisionModel(42, "chain")).toBe("chain")
   })
 
   test("pinned value is trimmed", () => {
-    expect(effectiveJevModel(" jev-1.13 ", "chain")).toBe("jev-1.13")
+    expect(effectiveDecisionModel(" jev-1.13 ", "chain")).toBe("jev-1.13")
   })
 })
 
-describe("jevModelTag", () => {
-  test("strips the redundant jev- prefix", () => {
-    expect(jevModelTag("jev-1.13-free")).toBe("(jev:1.13-free)")
-    expect(jevModelTag("jev-1.13")).toBe("(jev:1.13)")
+describe("decisionModelTag", () => {
+  test("strips the redundant decision- prefix", () => {
+    expect(decisionModelTag("jev-1.13-free")).toBe("(decision:1.13-free)")
+    expect(decisionModelTag("jev-1.13")).toBe("(decision:1.13)")
   })
 
   test("custom ids stay verbatim", () => {
-    expect(jevModelTag("prod-jev-model")).toBe("(jev:prod-jev-model)")
+    expect(decisionModelTag("prod-decision-model")).toBe("(decision:prod-decision-model)")
   })
 
   test("empty/absent ids render nothing", () => {
-    expect(jevModelTag(undefined)).toBe("")
-    expect(jevModelTag("")).toBe("")
-    expect(jevModelTag("   ")).toBe("")
-    expect(jevModelTag(42)).toBe("")
+    expect(decisionModelTag(undefined)).toBe("")
+    expect(decisionModelTag("")).toBe("")
+    expect(decisionModelTag("   ")).toBe("")
+    expect(decisionModelTag(42)).toBe("")
   })
 
-  test("degenerate 'jev-' id keeps itself visible", () => {
-    expect(jevModelTag("jev-")).toBe("(jev:jev-)")
+  test("degenerate 'decision-' id keeps itself visible", () => {
+    expect(decisionModelTag("decision-")).toBe("(decision:decision-)")
   })
 
-  test("a provider-prefixed jev ref drops the provider for the tag", () => {
-    expect(jevModelTag("opencode/jev-1.13-free")).toBe("(jev:1.13-free)")
-    expect(jevModelTag("opencode-go/jev-1.14")).toBe("(jev:1.14)")
+  test("a provider-prefixed decision ref drops the provider for the tag", () => {
+    expect(decisionModelTag("opencode/jev-1.13-free")).toBe("(decision:1.13-free)")
+    expect(decisionModelTag("opencode-go/jev-1.14")).toBe("(decision:1.14)")
   })
 })
 
@@ -127,45 +127,45 @@ describe("describeModelRows", () => {
   })
 })
 
-describe("seedJevBaseLabel", () => {
+describe("seedDecisionBaseLabel", () => {
   test("a missing base takes the plugin option model", () => {
     const draft: { base?: string; sessions: Record<string, string> } = { sessions: {} }
-    seedJevBaseLabel(draft, "jev-1.13")
+    seedDecisionBaseLabel(draft, "jev-1.13")
     expect(draft.base).toBe("jev-1.13")
   })
 
   test("unknown or blank options leave the draft alone; whitespace trims", () => {
     const draft: { base?: string; sessions: Record<string, string> } = { sessions: {} }
-    seedJevBaseLabel(draft, undefined)
-    seedJevBaseLabel(draft, 42)
-    seedJevBaseLabel(draft, "   ")
+    seedDecisionBaseLabel(draft, undefined)
+    seedDecisionBaseLabel(draft, 42)
+    seedDecisionBaseLabel(draft, "   ")
     expect(draft.base).toBeUndefined()
     draft.base = undefined
-    seedJevBaseLabel(draft, "  jev-1.13-free  ")
+    seedDecisionBaseLabel(draft, "  jev-1.13-free  ")
     expect(draft.base as string | undefined).toBe("jev-1.13-free")
   })
 
   test("a base describe already filled in is never overwritten", () => {
     const draft = { base: "jev-1.13-free", sessions: {} }
-    seedJevBaseLabel(draft, "jev-1.13")
+    seedDecisionBaseLabel(draft, "jev-1.13")
     expect(draft.base).toBe("jev-1.13-free")
   })
 })
 
-describe("settleUnverifiedJevSession", () => {
+describe("settleUnverifiedDecisionSession", () => {
   test("an unknown session settles to the empty checked entry", () => {
     const draft: { base?: string; sessions?: Record<string, string> } = { base: "jev-1.13" }
-    settleUnverifiedJevSession(draft, "s1")
+    settleUnverifiedDecisionSession(draft, "s1")
     expect(draft.sessions).toEqual({ s1: "" })
     expect(draft.base).toBe("jev-1.13")
   })
 
   test("missing sessions map and existing entries (a settled pin) are kept", () => {
     const draft: { sessions?: Record<string, string> } = {}
-    settleUnverifiedJevSession(draft, "s1")
+    settleUnverifiedDecisionSession(draft, "s1")
     expect(draft.sessions).toEqual({ s1: "" })
     const pinned = { sessions: { s1: "jev-1.13-free" } }
-    settleUnverifiedJevSession(pinned, "s1")
+    settleUnverifiedDecisionSession(pinned, "s1")
     expect(pinned.sessions).toEqual({ s1: "jev-1.13-free" })
   })
 })

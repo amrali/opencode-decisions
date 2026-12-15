@@ -1,20 +1,20 @@
 # Decision-model tools, commands & the audit panel
 
-The `jev_` tool prefix and `/jev-` command prefix are historical: they are the same names whatever decision model judges, so the guidance below applies whether you run `jev-1.13` or another decision model.
+The tools use a `decision_` prefix and the commands a `/decision-` prefix, whatever decision model judges, so the guidance below applies whether you run `jev-1.13` or another decision model.
 
 ## The judgment tools
 
 Registered with `"tools": true` (default):
 
-- **`jev_decide`** - one judgment state per call, with typed questions: noul (probability of yes), choice (pick among bounded options), score (rate against 2-10 ordered levels).
-- **`jev_judge_many`** - the same question over many items in parallel, aggregated in code (weighted mean + low-confidence flags).
-- **`jev_screen`** - on-demand junk/prompt-injection/secret-material screening of pasted or suspect content, complementing the automatic screen that fetched results already get (see [Screening](screening.md)).
+- **`decision_judge`** - one judgment state per call, with typed questions: noul (probability of yes), choice (pick among bounded options), score (rate against 2-10 ordered levels).
+- **`decision_judge_many`** - the same question over many items in parallel, aggregated in code (weighted mean + low-confidence flags).
+- **`decision_screen`** - on-demand junk/prompt-injection/secret-material screening of pasted or suspect content, complementing the automatic screen that fetched results already get (see [Screening](screening.md)).
 
-Every judgment shows as its own tool row (`Running jev_decide…`) in the timeline, and the tool descriptions carry the when-to-call guidance - screening, claim verification, ranking, bounded choices, scoring, and self-contained classification questions - plus skip rules and confidence thresholds. No companion skill is needed.
+Every judgment shows as its own tool row (`Running decision_judge…`) in the timeline, and the tool descriptions carry the when-to-call guidance - screening, claim verification, ranking, bounded choices, scoring, and self-contained classification questions - plus skip rules and confidence thresholds. No companion skill is needed.
 
-In Code Mode, `jev_decide` is projected with its own short description and compact input/output schemas (a probability map), so scripting an agent does not carry the chat-mode prose. On OpenCode hosts older than 2.4.0 it keeps the plain boolean Code Mode form. The other judgment tools stay out of Code Mode: their outputs are large objects meant for the model, not for scripts.
+In Code Mode, `decision_judge` is projected with its own short description and compact input/output schemas (a probability map), so scripting an agent does not carry the chat-mode prose. On OpenCode hosts older than 2.4.0 it keeps the plain boolean Code Mode form. The other judgment tools stay out of Code Mode: their outputs are large objects meant for the model, not for scripts.
 
-### `jev_screen` input/output
+### `decision_screen` input/output
 
 Inputs: `summary` (one line naming what is screened), `content` (the untrusted text, verbatim), and an optional `source` (origin echoed in the report).
 
@@ -28,15 +28,15 @@ Replies for identical (transport, provider, endpoint, model, state, questions, l
 
 | Command | What it does |
 | --- | --- |
-| `/jev-screen <url \| file>` | one-shot junk/injection/secret verdict for any URL or local file |
-| `/jev-done-check` | completion self-check over the recent session transcript (see [Done-check](done-check.md)) |
-| `/jev-compact` | compacts the session now with decision-model judgments only, never falling back to the built-in summarizer (see [Compaction](compaction.md)) |
-| `/jev-approval-stats` | lists which command patterns trigger approvals and how they resolve, so recurring asks can become explicit permission rules (see [Approvals](approvals.md)) |
-| `/jev-models` | opens the session's decision model picker directly (one enter, like `/models`); every pick is ping-verified before it sticks (see [Provider](provider.md)); `ctrl+f` stars/unstars the highlighted pick live (the asterisk, the Favorites/Recent sections and the shortcut label update in the open dialog, like the built-in picker) and `ctrl+r` clears the pin; `ctrl+a` opens OpenCode's connect-integration list, like `/models`. The footer shows `connect integration` and the live `favorite`/`unfavorite` action in the built-in style (label with its key in muted text); navigation uses `↑↓`/`ctrl+p`/`ctrl+n` (wrapping), `pageup`/`pagedown` and `home`/`end`, with mouse hover/click, matching `/models`. The picker lists the decision models OpenCode registers (its host decision-model catalog on 2.2.0+, otherwise the providers configured with `type: "decision"` models) from providers the host still serves: `enabled_providers` / `provider.use` hides a denied provider's models, using the location-scoped provider registry as the authoritative gate (a decidable model catalog of all types can only narrow it), while an undecidable registry fails open. Models are pinned as `<provider>/<id>` and judged on the host's decision API or that provider's System One route. A model without a credential is still listed but fails closed when picked. Rows show the catalog's display names under Favorites, Recent and provider headers (separated by blank rows, in the built-in order); typing filters the list into a flat, relevance-ordered fuzzy view (the built-in picker's scorer: the model name weighs double, then provider and ref) where the provider appears as muted text beside each name (as it does in the Favorites and Recent sections, where the provider no longer comes from the group header) |
-| `/jev-audit` | opens the audit side panel with screen verdicts and judged-event diagnostics |
-| `/jev-status` | opens the status panel: decision model, session routing and agent, candidates, routing pools, the expandable full pool ranking (`p`), deployment health and credential provenance, enabled features, recent event severity |
+| `/decision-screen <url \| file>` | one-shot junk/injection/secret verdict for any URL or local file |
+| `/decision-done-check` | completion self-check over the recent session transcript (see [Done-check](done-check.md)) |
+| `/decision-compact` | compacts the session now with decision-model judgments only, never falling back to the built-in summarizer (see [Compaction](compaction.md)) |
+| `/decision-approval-stats` | lists which command patterns trigger approvals and how they resolve, so recurring asks can become explicit permission rules (see [Approvals](approvals.md)) |
+| `/decision-models` | opens the session's decision model picker directly (one enter, like `/models`); every pick is ping-verified before it sticks (see [Provider](provider.md)); `ctrl+f` stars/unstars the highlighted pick live (the asterisk, the Favorites/Recent sections and the shortcut label update in the open dialog, like the built-in picker) and `ctrl+r` clears the pin; `ctrl+a` opens OpenCode's connect-integration list, like `/models`. The footer shows `connect integration` and the live `favorite`/`unfavorite` action in the built-in style (label with its key in muted text); navigation uses `↑↓`/`ctrl+p`/`ctrl+n` (wrapping), `pageup`/`pagedown` and `home`/`end`, with mouse hover/click, matching `/models`. The picker lists the decision models OpenCode registers (its host decision-model catalog on 2.2.0+, otherwise the providers configured with `type: "decision"` models) from providers the host still serves: `enabled_providers` / `provider.use` hides a denied provider's models, using the location-scoped provider registry as the authoritative gate (a decidable model catalog of all types can only narrow it), while an undecidable registry fails open. Models are pinned as `<provider>/<id>` and judged on the host's decision API or that provider's System One route. A model without a credential is still listed but fails closed when picked. Rows show the catalog's display names under Favorites, Recent and provider headers (separated by blank rows, in the built-in order); typing filters the list into a flat, relevance-ordered fuzzy view (the built-in picker's scorer: the model name weighs double, then provider and ref) where the provider appears as muted text beside each name (as it does in the Favorites and Recent sections, where the provider no longer comes from the group header) |
+| `/decision-audit` | opens the audit side panel with screen verdicts and judged-event diagnostics |
+| `/decision-status` | opens the status panel: decision model, session routing and agent, candidates, routing pools, the expandable full pool ranking (`p`), deployment health and credential provenance, enabled features, recent event severity |
 
-## The audit panel (`/jev-audit`)
+## The audit panel (`/decision-audit`)
 
 The panel carries screen verdicts and judged-event diagnostics - errors, config faults, scrub hits, approvals - oldest first in a `TIME / KIND / SUBJECT / DECISION / DETAIL` table.
 
@@ -48,23 +48,23 @@ The panel carries screen verdicts and judged-event diagnostics - errors, config 
 - Screen rows keep the redacted, capped call that triggered them (`Screened output of: <call>`); flagged/unsafe rows add a capped result preview. Passing screens store no content.
 - Mouse selection is disabled in the panel; use `c`/`y` to copy.
 
-## The status panel (`/jev-status`)
+## The status panel (`/decision-status`)
 
 One read-only snapshot of the plugin, in sections:
 
-- **decision model** - the model that actually judges this session (a `/jev-models` pin wins over the chain default), the provider, and the endpoint; the session's chat model, whether routing is engaged (`model + effort`, `model`, `effort only`, or `off`), the concrete model serving the turn when it differs from the selected model, the routing entry that armed it, the active agent, and the agent profile applying to it;
+- **decision model** - the model that actually judges this session (a `/decision-models` pin wins over the chain default), the provider, and the endpoint; the session's chat model, whether routing is engaged (`model + effort`, `model`, `effort only`, or `off`), the concrete model serving the turn when it differs from the selected model, the routing entry that armed it, the active agent, and the agent profile applying to it;
 - **available decision models** - the picker candidates, with cached deployment faults (`✗ 401 unauthorized`) and a marker on the current one;
 - **model pools** - every routing entry separately (`auto`, `auto-review`, and any custom meta model): how many candidates are usable, what the config declared, what the sources merged in, what review disjointness excluded, the fallback, the default-pool shape when it applies, and why a pool has no usable candidate (nothing declared or sourced, no Console chat models listed, every candidate shared with the default pool, or none available in the session catalog). A pool preview applies the active agent's context floor, so it matches what that agent's turn would be offered;
 - **pool ranking** - collapsed to a one-line count; `p` expands the default cut's routing window (topK by usage) ordered by each pool source: `cheap` (ascending real cost), `popular` (leaderboard order), and `strong` (the same catalog-percentile strength scores the cuts compare); every route that can route to a model marks it with the entry's title (`(Auto)`, `(Auto Review*)` for review-kind routes, whose models are excluded from the default cut); consent-blocked models are never ranked and are listed separately;
-- **health** - the cached init/pick deployment verdict and when it was taken (the panel never pings), the decision-catalog source (`live`/`snapshot`/`none`), whether the `jev-config` event channel is available, the credential provenance (registry-passed apiKey / CLI store / legacy store, key or OAuth, OAuth expiry), and the plugin plus detected host version;
+- **health** - the cached init/pick deployment verdict and when it was taken (the panel never pings), the decision-catalog source (`live`/`snapshot`/`none`), whether the `decision-config` event channel is available, the credential provenance (registry-passed apiKey / CLI store / legacy store, key or OAuth, OAuth expiry), and the plugin plus detected host version;
 - **features** - every feature with its resolved options: screen mode/annotation/tools and verdict thresholds, scrub, tools, commands, cache (with process-local hit/miss counters), cacheTtlMs (fallback prompt-cache lifetime for routing stickiness), effort.mode and its confidence floor, both routing entries and their confidence floors, agent profiles, done-check and its nudge count, find, approvals policy and bars, compaction mode, and the per-event toast floors;
-- **recent events** - ok/warn/error/info counts and per-kind counts folded from the `/jev-audit` ring, plus the newest error.
+- **recent events** - ok/warn/error/info counts and per-kind counts folded from the `/decision-audit` ring, plus the newest error.
 
-`r` refreshes the snapshot, `c` copies it as text (with the ranking expanded as shown), `p` expands or collapses the pool ranking, `f` toggles fullscreen, `esc`/`q` closes, and running `/jev-status` again toggles the panel. Event statistics update live while the panel is open; the other sections refresh on `r` or the next open. Mouse selection is disabled in the panel.
+`r` refreshes the snapshot, `c` copies it as text (with the ranking expanded as shown), `p` expands or collapses the pool ranking, `f` toggles fullscreen, `esc`/`q` closes, and running `/decision-status` again toggles the panel. Event statistics update live while the panel is open; the other sections refresh on `r` or the next open. Mouse selection is disabled in the panel.
 
 ## Event toasts (`toasts`)
 
-Each UI-only event has a severity. `toasts` sets a **minimum severity** per event: the event toasts when its severity is at or above the floor. The default floor is `error`, so by default only error-severity events show a toast, except `warning`, which toasts at its own severity; `/jev-audit` still records every event either way.
+Each UI-only event has a severity. `toasts` sets a **minimum severity** per event: the event toasts when its severity is at or above the floor. The default floor is `error`, so by default only error-severity events show a toast, except `warning`, which toasts at its own severity; `/decision-audit` still records every event either way.
 
 | Event | Severity | Fires on |
 | --- | --- | --- |
