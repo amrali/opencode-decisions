@@ -1640,6 +1640,56 @@ export function parseModelBenchmarks(json: unknown): BenchmarkScore[] {
   return out
 }
 
+/** Merges every catalog card that folds to the same leaderboard alias. Dated
+ * builds of one model are one model: the newest card wins a benchmark it
+ * reports, and benchmarks it omits are filled from older releases. This is the
+ * fallback for a release whose card is missing a benchmark, without borrowing
+ * scores from a genuinely different model in the same family. */
+export function mergeCatalogBenchmarks(catalog: unknown): Map<string, BenchmarkScore[]> {
+  const models = (catalog as any)?.models
+  const entries = Array.isArray(models)
+    ? models
+    : models && typeof models === "object"
+      ? Object.values(models)
+      : []
+  const grouped = new Map<string, Array<{ date: number; rows: BenchmarkScore[] }>>()
+  for (const entry of entries) {
+    const id = typeof entry?.id === "string" ? entry.id : ""
+    const alias = poolAlias(id.split("/").pop() ?? "")
+    if (!alias) continue
+    const rows = parseModelBenchmarks(entry?.benchmarks)
+    if (rows.length === 0) continue
+    // `last_updated` wins only when it parses; an unparseable stamp must not
+    // shadow a valid `release_date`.
+    const updated = Date.parse(entry?.last_updated ?? "")
+    const released = Date.parse(entry?.release_date ?? "")
+    const stamp = Number.isFinite(updated)
+      ? updated
+      : Number.isFinite(released)
+        ? released
+        : 0
+    const list = grouped.get(alias) ?? []
+    list.push({ date: stamp, rows })
+    grouped.set(alias, list)
+  }
+  const out = new Map<string, BenchmarkScore[]>()
+  for (const [alias, cards] of grouped) {
+    cards.sort((a, b) => b.date - a.date)
+    const rows: BenchmarkScore[] = []
+    const seen = new Set<string>()
+    for (const card of cards) {
+      for (const row of card.rows) {
+        const key = `${row.name}\u0000${row.version ?? ""}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        rows.push(row)
+      }
+    }
+    out.set(alias, rows)
+  }
+  return out
+}
+
 /** The persisted benchmark catalog: scores by leaderboard alias, canonical
  * identities by `provider/model`, and the provider ids the catalog covers. */
 export interface CatalogSnapshot {
@@ -1996,38 +2046,68 @@ export interface StrengthDetail {
   groups: Map<string, number>
 }
 
-/** The strong axis over one window. Every benchmark result in the 0-100 range
- * is comparable enough to read as a pass rate; other scales (Elo ratings,
- * Codeforces points) are ignored. When a catalog-wide benchmark universe is
- * supplied, each result is scored as its percentile within the same benchmark
- * group across every catalog model that reports it - so a cheap flash model is
- * compared against the whole field that publishes the benchmark, not just the
- * window peers that happen to share its lab's card - and a model's score is
- * the mean of those percentiles over its groups. Groups with fewer than three
- * reporting models are ignored. A model reporting few groups is pulled toward
- * the neutral 0.5 so broad-but-shallow coverage cannot top the axis; a model
- * reporting nothing sits at 0.5. Without a universe the groups form from the
- * passed models' own rows (the relative strength the `<candidate-models>`
- * block shows), scored the same way. When no group is usable (the fetch
- * failed, or a catalog that reports no benchmarks), the axis falls back to the
- * output-price percentile, reproducing the pre-benchmark ranking. That
- * fallback reports zero groups. */
+/** The six single-version benchmark views curated by opencode.ai/data. The
+ * data site has no JSON API for its view list, so these ids are mirrored here;
+ * using one fixed set makes the strong axis comparable across models. */
+export const BENCHMARK_CORE: ReadonlyArray<{ name: string; version?: string }> = [
+  { name: "SWE-Bench Pro" },
+  { name: "Terminal-Bench", version: "2.1" },
+  { name: "DeepSWE", version: "1.1" },
+  { name: "GPQA Diamond" },
+  { name: "Humanity's Last Exam" },
+  { name: "BrowseComp" },
+]
+
+/** Thin core coverage is shrunk toward the neutral midpoint rather than
+ * imputed per missing benchmark: a model is judged on the curated views it
+ * publishes, but two strong views alone cannot top the axis. */
+const CORE_PRIOR_WEIGHT = 2
+
+const erfApprox = (x: number): number => {
+  const t = 1 / (1 + 0.3275911 * Math.abs(x))
+  const y =
+    1 -
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t *
+      Math.exp(-x * x)
+  return x >= 0 ? y : -y
+}
+const normalCdf = (z: number): number => 0.5 * (1 + erfApprox(z / Math.SQRT2))
+
+/** The strong axis over one window. When the catalog supplies benchmark rows,
+ * scores use the six curated core views above. Each view takes a model's best
+ * run for that single benchmark version, converts it to a standard-deviation
+ * unit against every catalog model reporting the view, clips it to +/-2.5 and
+ * maps it through the normal CDF. The values a model reports are averaged and
+ * shrunk toward 0.5 for thin coverage, so two strong views alone cannot top the
+ * axis. A model with no core evidence scores zero. Views with fewer than two
+ * reporters or no spread are skipped. Without a usable core (for example a
+ * fixture that uses synthetic benchmarks), the axis falls back to the original
+ * mean of within-group percentiles, shrunk toward 0.5 for thin coverage. When
+ * no group is usable at all it falls back to the output-price percentile. */
 export function strengthDetails(
   models: readonly PoolModel[],
   universe?: ReadonlyMap<string, readonly BenchmarkScore[]>,
 ): StrengthDetail {
   // Catalog-wide contributors are keyed synthetically so a window model's own
   // rows are never counted twice; the model resolves to its contributor via
-  // its alias set. Without a universe each model contributes its own rows.
+  // its alias set. A model absent from the universe contributes its own rows.
   const contributors: Array<{ key: string; rows: readonly BenchmarkScore[] }> = []
   const selfKey = new Map<string, string>()
   if (universe && universe.size > 0) {
     for (const [alias, rows] of universe) contributors.push({ key: `\u0000${alias}`, rows })
     for (const model of models) {
+      let matched = false
       for (const alias of poolAliases(model)) {
         if (!universe.has(alias)) continue
         selfKey.set(candidateKey(model), `\u0000${alias}`)
+        matched = true
         break
+      }
+      if (!matched) {
+        const key = candidateKey(model)
+        contributors.push({ key, rows: model.benchmarks ?? [] })
+        selfKey.set(key, key)
       }
     }
   } else {
@@ -2037,6 +2117,61 @@ export function strengthDetails(
       selfKey.set(key, key)
     }
   }
+
+  // Curated core path. Collect one score per model per core view, normalize
+  // within the view, then average across all six so missing views are penalized
+  // rather than skipped.
+  const coreTotals = new Map<string, { sum: number; n: number }>()
+  let usableCore = 0
+  for (const spec of BENCHMARK_CORE) {
+    const rows = new Map<string, number>()
+    for (const { key, rows: benchmarks } of contributors) {
+      let best: number | undefined
+      for (const bench of benchmarks) {
+        if (bench.name !== spec.name) continue
+        if ((bench.version ?? "") !== (spec.version ?? "")) continue
+        if (!(bench.score >= 0 && bench.score <= 100)) continue
+        if (best === undefined || bench.score > best) best = bench.score
+      }
+      if (best !== undefined) rows.set(key, best)
+    }
+    // A synthetic fixture without a catalog gets the stricter three-reporter
+    // rule; a real catalog can have useful two-model views.
+    if (rows.size < (universe && universe.size > 0 ? 2 : 3)) continue
+    const values = [...rows.values()]
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length
+    const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length
+    const sd = Math.sqrt(variance)
+    if (sd <= 0) continue
+    for (const [key, score] of rows) {
+      const z = Math.max(-2.5, Math.min(2.5, (score - mean) / sd))
+      const entry = coreTotals.get(key) ?? { sum: 0, n: 0 }
+      entry.sum += normalCdf(z)
+      entry.n += 1
+      coreTotals.set(key, entry)
+    }
+    usableCore += 1
+  }
+  if (usableCore > 0) {
+    const scores = new Map<string, number>()
+    const evidence = new Map<string, number>()
+    for (const model of models) {
+      const key = candidateKey(model)
+      const entry = coreTotals.get(selfKey.get(key) ?? key)
+      const n = entry?.n ?? 0
+      scores.set(
+        key,
+        n === 0
+          ? 0
+          : ((entry?.sum ?? 0) + CORE_PRIOR_WEIGHT * 0.5) / (n + CORE_PRIOR_WEIGHT),
+      )
+      if (n > 0) evidence.set(key, n)
+    }
+    return { scores, groups: evidence }
+  }
+
+  // Generic fallback for a synthetic or partial catalog: percentile within
+  // each benchmark group, averaged over the groups a model reports.
   const groups = new Map<string, Map<string, number>>()
   for (const { key, rows } of contributors) {
     for (const bench of rows) {
@@ -2069,8 +2204,15 @@ export function strengthDetails(
   for (const model of models) {
     const key = candidateKey(model)
     const entry = totals.get(selfKey.get(key) ?? key)
-    if (entry) evidence.set(key, entry.n)
-    scores.set(key, entry ? (entry.sum + 0.5 * PRIOR_WEIGHT) / (entry.n + PRIOR_WEIGHT) : 0.5)
+    if (entry) {
+      evidence.set(key, entry.n)
+      scores.set(key, (entry.sum + 0.5 * PRIOR_WEIGHT) / (entry.n + PRIOR_WEIGHT))
+    }
+  }
+  if (scores.size === 0) return { scores: percentileRanks(models, modelOutputPrice), groups: new Map() }
+  for (const model of models) {
+    const key = candidateKey(model)
+    if (!scores.has(key)) scores.set(key, 0)
   }
   return { scores, groups: evidence }
 }
@@ -2106,9 +2248,8 @@ export function strongestModels(
 }
 
 /** The `n` best strength-per-cost models. Only models with benchmark evidence
- * qualify: a model with no groups sits at the neutral 0.5 on the strong axis,
- * which would otherwise make the cheapest unscored model look like the best
- * value. A zero real cost is infinite value (a paid-everything comparison
+ * qualify: a model with no core views scores zero on the strong axis, which
+ * would otherwise make the cheapest unscored model look like the best value. A zero real cost is infinite value (a paid-everything comparison
  * cannot beat it); an unknown cost excludes the model. Ties break by usage
  * rank then model id, matching the other axes. */
 export function valueModels(

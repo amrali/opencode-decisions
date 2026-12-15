@@ -232,7 +232,7 @@ import {
   warmingMsOf,
   parseLeaderboard,
   parseLeaderboardPages,
-  parseModelBenchmarks,
+  mergeCatalogBenchmarks,
   parseTokenCost,
   poolAlias,
   usageRanks,
@@ -1701,24 +1701,11 @@ async function loadBenchmarks(ctx: any): Promise<void> {
       const response = await fetch(BENCHMARK_URL, { signal: AbortSignal.timeout(10_000) })
       if (!response.ok) throw new Error(`models.opencode.ai answered ${response.status}`)
       const catalog: any = await response.json()
-      // The catalog payload nests models as an array or an id-keyed record
-      // (the stats app's readCatalogModels accepts all three shapes).
-      const entries = Array.isArray(catalog?.models)
-        ? catalog.models
-        : catalog?.models && typeof catalog.models === "object"
-          ? Object.values(catalog.models)
-          : []
-      if (entries.length === 0) throw new Error("empty or unrecognized model catalog")
+      const merged = mergeCatalogBenchmarks(catalog)
+      if (merged.size === 0) throw new Error("empty or unrecognized model catalog")
       const scores: Record<string, BenchmarkScore[]> = {}
       let answered = 0
-      for (const entry of entries) {
-        const id = typeof entry?.id === "string" ? entry.id : ""
-        const slug = id.split("/").pop() ?? ""
-        const alias = poolAlias(slug)
-        if (!alias) continue
-        const rows = parseModelBenchmarks(entry?.benchmarks)
-        if (rows.length === 0) continue
-        if (scores[alias] !== undefined) continue
+      for (const [alias, rows] of merged) {
         scores[alias] = rows
         answered += 1
       }
@@ -1742,7 +1729,7 @@ async function loadBenchmarks(ctx: any): Promise<void> {
         })
       } catch {}
       console.log(
-        `[decision] route: benchmarks live (${answered} of ${entries.length} catalog models scored, ${identity.size} identities)`,
+        `[decision] route: benchmarks live (${answered} aliases scored, ${identity.size} identities)`,
       )
     } catch (err) {
       const live = String((err as Error)?.message ?? err)

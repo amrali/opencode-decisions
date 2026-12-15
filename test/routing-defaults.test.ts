@@ -34,6 +34,7 @@ import {
   parseLeaderboard,
   parseLeaderboardPages,
   parseModelBenchmarks,
+  mergeCatalogBenchmarks,
   parsePoolSplit,
   parseTokenCost,
   parseTrainingConsent,
@@ -145,6 +146,57 @@ describe("parseModelBenchmarks", () => {
     expect(parseModelBenchmarks(undefined)).toEqual([])
     expect(parseModelBenchmarks({ model: {} })).toEqual([])
     expect(parseModelBenchmarks("nope")).toEqual([])
+  })
+})
+
+describe("mergeCatalogBenchmarks", () => {
+  test("a release's missing benchmarks fall back to older releases of the same model", () => {
+    const catalog = {
+      models: {
+        "deepseek/deepseek-v4.1-flash-1017": {
+          id: "deepseek/deepseek-v4.1-flash-1017",
+          release_date: "2026-10-17",
+          benchmarks: [{ name: "GPQA Diamond", score: 88 }],
+        },
+        "deepseek/deepseek-v4.1-flash": {
+          id: "deepseek/deepseek-v4.1-flash",
+          release_date: "2026-09-10",
+          benchmarks: [
+            { name: "GPQA Diamond", score: 90.9 },
+            { name: "DeepSWE", version: "1.1", score: 74.2 },
+          ],
+        },
+        "deepseek/deepseek-v4-pro": {
+          id: "deepseek/deepseek-v4-pro",
+          benchmarks: [{ name: "BrowseComp", score: 83.4 }],
+        },
+      },
+    }
+    const merged = mergeCatalogBenchmarks(catalog)
+    expect(merged.get("deepseek-v4.1-flash")).toEqual([
+      { name: "GPQA Diamond", score: 88 },
+      { name: "DeepSWE", version: "1.1", score: 74.2 },
+    ])
+    expect(merged.get("deepseek-v4-pro")).toEqual([{ name: "BrowseComp", score: 83.4 }])
+  })
+
+  test("last_updated wins when parseable, release_date wins when it is not", () => {
+    const rows = (name: string) => [{ name, score: 50 }]
+    const catalog = {
+      models: {
+        // Same model, two cards: last_updated (2026-06) ranks it over the
+        // January release_date card, so its benchmark is supplied first.
+        "acme/glide-0601": { id: "acme/glide-0601", last_updated: "2026-06-01", benchmarks: rows("FromB") },
+        "acme/glide-0101": { id: "acme/glide-0101", release_date: "2026-01-01", benchmarks: rows("FromA") },
+        // An unparseable last_updated must not shadow release_date (2026-03)
+        // with date 0: the March card still outranks the January one.
+        "acme/drift-0301": { id: "acme/drift-0301", release_date: "2026-03-01", last_updated: "not a date", benchmarks: rows("FromX") },
+        "acme/drift-0101": { id: "acme/drift-0101", release_date: "2026-01-01", benchmarks: rows("FromY") },
+      },
+    }
+    const merged = mergeCatalogBenchmarks(catalog)
+    expect(merged.get("glide")).toEqual([...rows("FromB"), ...rows("FromA")])
+    expect(merged.get("drift")).toEqual([...rows("FromX"), ...rows("FromY")])
   })
 })
 
@@ -465,13 +517,13 @@ describe("percentileRanks / strengthScores", () => {
     expect(scores.get("opencode/middle")!).toBeGreaterThan(scores.get("opencode/priciest")!)
   })
 
-  test("an unmeasured model sits at the neutral 0.5, not at its price", () => {
+  test("an unmeasured model ranks below measured models, not at its price", () => {
     const bench = (modelID: string, outputCost: number, score: number) => ({
       ...poolModel(modelID, 0.1, outputCost),
       benchmarks: [{ name: "DeepSWE", version: "1.1", score }],
     })
     const models = [...[bench("a", 1, 80), bench("b", 2, 60), bench("c", 3, 40)], poolModel("unscored", 0.1, 100)]
-    expect(strengthScores(models).get("opencode/unscored")).toBe(0.5)
+    expect(strengthScores(models).get("opencode/unscored")).toBe(0)
   })
 
   test("only 0-100 pass-rate scores count, so Elo and rating scales are ignored", () => {
@@ -481,7 +533,7 @@ describe("percentileRanks / strengthScores", () => {
       { ...poolModel("gb", 0.1, 1), benchmarks: [{ name: "DeepSWE", version: "1.1", score: 60 }] },
       { ...poolModel("gc", 0.1, 1), benchmarks: [{ name: "DeepSWE", version: "1.1", score: 40 }] },
     ]
-    expect(strengthScores(models).get("opencode/elo")).toBe(0.5)
+    expect(strengthScores(models).get("opencode/elo")).toBe(0)
   })
 
   test("a group fewer than three models report is ignored and price decides", () => {
@@ -560,7 +612,7 @@ describe("strengthDetails", () => {
     const detail = strengthDetails([flash, flagship], universe)
     expect(detail.groups.get("opencode/flash")).toBe(1)
     expect(detail.scores.get("opencode/flagship")!).toBeGreaterThan(detail.scores.get("opencode/flash")!)
-    expect(detail.scores.get("opencode/flagship")!).toBe((1 + 1.5) / 4)
+    expect(detail.scores.get("opencode/flagship")!).toBeCloseTo(0.634, 2)
     // The same models without a universe form a two-model group, which is
     // unusable (fewer than three reporters), so price percentiles decide and
     // the tied prices tie.

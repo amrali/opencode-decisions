@@ -202,18 +202,22 @@ pin storage). Rationale worth remembering when extending it:
    rules are skipped. A missing or failed source leaves the price unmodified
    rather than guessing; shard refreshes run in the background, so the first
    ranking after a TTL expiry uses unmodified prices until the shard answers.
-   OpenCode's `model.list()` exposes no multipliers, hence the separate source. Strength reads the benchmark results on each
-  model's opencode.ai/data page: one small fetch per window model, once a day,
-  snapshotted in plugin storage (the per-model page is the only source; the
-  dashboard and `index.json` carry no benchmarks). Every result in the 0-100
-  range counts as a pass rate, which excludes Elo and rating scales. A model's
-  score is its best run per benchmark name and version relative to the best
-  model in that group, averaged across the groups it reports; groups fewer than
-  three models report are ignored, and a model with thin coverage is pulled
-  toward the neutral 0.5 so broad-but-shallow coverage cannot top the axis. A
-  model reporting nothing sits at that midpoint, and when no group is usable
-  the axis fails open to the measured output price and then the list price,
-  reproducing the pre-benchmark ranking. Usage is the tie-break. On the
+   OpenCode's `model.list()` exposes no multipliers, hence the separate source. Strength reads the
+  catalog behind opencode.ai/data in one fetch a day, snapshotted in plugin
+  storage. Every result in the 0-100 range counts as a pass rate, which
+  excludes Elo and rating scales. Rather than averaging every benchmark a lab
+  publishes, the strong axis uses the six single-version views curated by
+  opencode.ai/data (`BENCHMARK_CORE`): SWE-Bench Pro, Terminal-Bench 2.1,
+  DeepSWE 1.1, GPQA Diamond, Humanity's Last Exam and BrowseComp. For each
+  view a model's best run becomes a standard-deviation score against every
+  catalog model reporting that view, clipped to +/-2.5 and mapped through the
+  normal CDF; the reported views are averaged and thin coverage is shrunk
+  toward the neutral 0.5. A model with no core evidence scores below every
+  measured model. Cards folding to the same alias (dated builds of one model)
+  are merged newest first: the newest release supplies a benchmark it reports,
+  and older releases fill the ones it omits. When no core view is usable the axis falls back to the
+  original within-group percentile mean, and when no group is usable at all
+  to the measured output price and then the list price. Usage is the tie-break. On the
   2026-11-03 eligible window this puts `deepseek-v4.1-flash`,
   `mimo-v2.6-pro`, `mimo-v2.6-flash` and `glm-5.3-flash` ahead of the priciest
   model, `deepseek-v4-pro`. Both default
