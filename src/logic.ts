@@ -1201,10 +1201,10 @@ export interface PoolModel {
 }
 
 /** Default routing pool: window size plus the picks each kind gets.
- * Review picks first: it is the reviewer, so it takes the strongest model
- * (`strong`, output price as the fallback when a model has no benchmark) and
- * the best `value` (strength per unit of real cost), no cost or usage slot.
- * Default takes the most-driven model (`popular`) and the best value. With
+ * Review picks first: it is the reviewer, so it takes the most-driven model
+ * (`popular`), the strongest (`strong`, output price as the fallback when a
+ * model has no benchmark) and the best `value` (strength per unit of real
+ * cost). Default takes the most-driven model and two value picks. With
  * `poolDisjoint: false` (the default) both cuts may overlap on a shared pick.
  * `defaultMinContext` keeps the default-kind picks out of the toy-model class:
  * the leaderboard also lists small 262k-context tiers beside the 1M-context
@@ -1215,9 +1215,9 @@ export const DEFAULT_POOL = {
   defaultCheap: 0,
   defaultPopular: 1,
   defaultStrong: 0,
-  defaultValue: 1,
+  defaultValue: 2,
   reviewCheap: 0,
-  reviewPopular: 0,
+  reviewPopular: 1,
   reviewStrong: 1,
   reviewValue: 1,
   defaultMinContext: 500_000,
@@ -2562,13 +2562,13 @@ function poolWindow(
 }
 
 /** Both default pools from one window. Review-kind cuts take their slots
- * first - `reviewStrong` strongest plus the `value` (strength-per-cost) pick,
- * no cost or usage slot - then default-kind entries take theirs
- * (`defaultPopular` plus the `value` pick) over the whole window; the two cuts
+ * first - `reviewPopular` most-driven plus `reviewStrong` strongest plus the
+ * `value` (strength-per-cost) picks - then default-kind entries take theirs
+ * (`defaultPopular` plus two `value` picks) over the whole window; the two cuts
  * may overlap on a shared pick unless the caller filters for disjointness
- * (`poolDisjoint`). Auto gets the model the community actually drives plus a
- * capable affordable model, Review gets the strongest model plus the best
- * value.
+ * (`poolDisjoint`). Auto gets the model the community actually drives plus two
+ * capable affordable models, Review gets the most-driven, strongest and best
+ * value picks.
  *
  * The cheap axis prices in the observed cache mix (cache-adjusted token cost,
  * scaled by the Go allowance when known). The strength axis normalizes each

@@ -840,8 +840,8 @@ describe("parsePoolSplit", () => {
 
 describe("poolShapeText", () => {
   test("omits zero slots and keeps the familiar wording", () => {
-    expect(poolShapeText(DEFAULT_POOL_SPLITS.default)).toBe("1 popular + 1 value")
-    expect(poolShapeText(DEFAULT_POOL_SPLITS.review)).toBe("1 strong + 1 value")
+    expect(poolShapeText(DEFAULT_POOL_SPLITS.default)).toBe("1 popular + 2 value")
+    expect(poolShapeText(DEFAULT_POOL_SPLITS.review)).toBe("1 popular + 1 strong + 1 value")
   })
 
   test("an empty cut says so", () => {
@@ -913,7 +913,7 @@ describe("defaultPoolSplit", () => {
   test("review takes two strong, the default kind takes cheap and popular", () => {
     const split = defaultPoolSplit(catalog, leaderboard, {
       default: cut({ cheap: 1, popular: 1, value: 0 }),
-      review: cut({ strong: 2, value: 0 }, "review"),
+      review: cut({ popular: 0, strong: 2, value: 0 }, "review"),
       disjoint: true,
     })
     // The two strongest remaining by output price.
@@ -943,7 +943,7 @@ describe("defaultPoolSplit", () => {
   test("no benchmark on any model keeps the output-price ranking", () => {
     const split = defaultPoolSplit(catalog, leaderboard, {
       default: cut({ popular: 1, value: 0 }),
-      review: cut({ strong: 2, value: 0 }, "review"),
+      review: cut({ popular: 0, strong: 2, value: 0 }, "review"),
       disjoint: true,
     })
     expect(split.review.map((m) => m.modelID)).toEqual(["deepseek-v4-pro", "deepseek-v4.1-flash"])
@@ -951,13 +951,16 @@ describe("defaultPoolSplit", () => {
 
   test("the built-in default cut takes the most-used model, value needs evidence", () => {
     const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
-    // The popular slot takes the leaderboard leader; without benchmark rows in
-    // the fixture the value slot stays empty (evidence is required), so the
-    // price-percentile fallback cannot fill it.
-    expect(split.default.map((m) => `${m.modelID}(${m.poolSlot})`)).toEqual([
+    // Review takes the leaderboard leader and the strongest remaining model
+    // first; without benchmark rows in the fixture the value slot stays empty
+    // (evidence is required), so default's popular slot takes the next model.
+    expect(split.review.map((m) => `${m.modelID}(${m.poolSlot})`)).toEqual([
       "deepseek-v4.1-flash(popular)",
+      "deepseek-v4-pro(strong)",
     ])
-    expect(split.review.map((m) => `${m.modelID}(${m.poolSlot})`)).toEqual(["deepseek-v4-pro(strong)"])
+    expect(split.default.map((m) => `${m.modelID}(${m.poolSlot})`)).toEqual([
+      "glm-5.3-flash(popular)",
+    ])
   })
 
   test("the pools are disjoint and an unranked free model stays out", () => {
@@ -973,7 +976,7 @@ describe("defaultPoolSplit", () => {
       ["only", "other"],
       {
         default: cut({ popular: 1, value: 0 }),
-        review: cut({ strong: 2, value: 0 }, "review"),
+        review: cut({ popular: 0, strong: 2, value: 0 }, "review"),
         disjoint: true,
       },
     )
@@ -984,7 +987,7 @@ describe("defaultPoolSplit", () => {
   test("no leaderboard at all still yields disjoint pools from cost ranking", () => {
     const split = defaultPoolSplit(catalog, [], {
       default: cut({ cheap: 1, popular: 1, value: 0 }),
-      review: cut({ strong: 2, value: 0 }, "review"),
+      review: cut({ popular: 0, strong: 2, value: 0 }, "review"),
       disjoint: true,
     })
     const keys = [...split.default, ...split.review].map((m) => `${m.providerID}/${m.modelID}`)
@@ -1062,7 +1065,7 @@ describe("defaultPoolSplit", () => {
   test("each pick records the slot it was drawn for", () => {
     const split = defaultPoolSplit(catalog, leaderboard, {
       default: cut({ cheap: 1, popular: 1, value: 0 }),
-      review: cut({ strong: 2, value: 0 }, "review"),
+      review: cut({ popular: 0, strong: 2, value: 0 }, "review"),
       disjoint: true,
     })
     expect(split.default.map((m) => m.poolSlot)).toEqual(["cheap", "popular"])
@@ -1090,7 +1093,7 @@ describe("defaultPoolSplit", () => {
     ]
     const split = defaultPoolSplit(models, board, {
       default: cut({ cheap: 1, popular: 1, value: 0 }),
-      review: cut({ strong: 2, value: 0 }, "review"),
+      review: cut({ popular: 0, strong: 2, value: 0 }, "review"),
       disjoint: true,
     })
     // The cheap slot takes MiMo Flash (the lowest observed session cost) and
