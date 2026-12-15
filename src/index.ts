@@ -3886,6 +3886,7 @@ export default Plugin.define({
           value: orders.value.map(candidateKey),
           routes,
           consentBlocked: orders.consentBlocked.map(candidateKey),
+          ...(OPTIONS_POOL_DISJOINT ? { disjoint: true } : {}),
         }
       }
 

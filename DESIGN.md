@@ -179,16 +179,15 @@ pin storage). Rationale worth remembering when extending it:
   Console training switches gate only `opencode`, `opencode-go` and
   `console-*` models; a row neither side agrees on (Fireworks calls
   DeepSeek V4.1 `v4p1-flash`) is skipped instead of guessed.
-  The review split takes the most-used model plus the 2 strongest by
-  benchmark score - review needs capable models, so it gets no cheap slot.
-  The default split is a union of two signals over the remainder: the lowest
-  **real** cost and the highest public usage. The usage slot is what keeps a
-  model the community drives from falling out just because three cheaper ones
-  exist (GLM-5.3-Flash was rank 3 by usage and 4th by cost). A third signal,
-  `value` (benchmark strength divided by the same real cost, with benchmark
-  evidence required), is available on any cut but off on both built-ins; it
-  was added so a user can opt into a capable model at good value without a
-  baked model id.
+  The review split takes the strongest model plus the best `value` (benchmark
+  strength divided by the same real cost) - review needs capable models, so
+  it gets no cheap or usage slot. The default split takes the most-used
+  model and the best `value`, so the model the community actually drives is
+  paired with a capable affordable model. `value` is
+  available on any cut and is on both built-ins; it keeps a capable model from
+  being excluded just for not being the most used. The two cuts
+  may pick the same model; only `poolDisjoint: true` reserves review's picks
+  for itself.
   All four sections of the opencode.ai/data body feed the picks, not just
   the leaderboard order: `sessionCost` (observed real spend) is the first
   cost key, then cache-adjusted token cost - measured
@@ -239,7 +238,7 @@ pin storage). Rationale worth remembering when extending it:
   The default kind's remaining candidates are filtered to the large-model class
   (`limit.context >= 500k`; the authenticated Console lists 200k-262k promo
   tiers beside the models people actually drive, and a tiny tier otherwise
-  wins every cheap slot). That filter falls back to the unfiltered
+  tops the usage ranking). That filter falls back to the unfiltered
   remainder when it would empty the split, so a small-window catalog still
   routes; a catalog left with only gated models yields empty pools (fail
   closed). Review is otherwise unfiltered and keeps the best models, while
@@ -256,8 +255,7 @@ pin storage). Rationale worth remembering when extending it:
   shared pool registry: `true` takes the kind's built-in cut, `false`
   disables it, and an object sets `cheap`/`popular`/`strong`/`value`/`topK`/
   `minContext`. The built-in cuts are `DEFAULT_POOL_SPLITS` (default
-  1 cheap + 1 popular with a 500k floor, review 2 strong with none; `value`
-  is off on both). With `poolDisjoint: true`, review-first evaluation
+  1 popular + 1 value with a 500k floor, review 1 strong + 1 value with none). With `poolDisjoint: true`, review-first evaluation
   of the two built-in entries keeps their cuts disjoint; an entry
   that inlines its own cut gets an independent slice over the same ranked
   window (`poolCut`), since the user chose it. Route-time review

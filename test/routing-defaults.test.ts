@@ -840,8 +840,8 @@ describe("parsePoolSplit", () => {
 
 describe("poolShapeText", () => {
   test("omits zero slots and keeps the familiar wording", () => {
-    expect(poolShapeText(DEFAULT_POOL_SPLITS.default)).toBe("1 cheap + 1 popular")
-    expect(poolShapeText(DEFAULT_POOL_SPLITS.review)).toBe("2 strong")
+    expect(poolShapeText(DEFAULT_POOL_SPLITS.default)).toBe("1 popular + 1 value")
+    expect(poolShapeText(DEFAULT_POOL_SPLITS.review)).toBe("1 strong + 1 value")
   })
 
   test("an empty cut says so", () => {
@@ -911,7 +911,11 @@ describe("defaultPoolSplit", () => {
   ]
 
   test("review takes two strong, the default kind takes cheap and popular", () => {
-    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
+    const split = defaultPoolSplit(catalog, leaderboard, {
+      default: cut({ cheap: 1, popular: 1, value: 0 }),
+      review: cut({ strong: 2, value: 0 }, "review"),
+      disjoint: true,
+    })
     // The two strongest remaining by output price.
     expect(split.review.map((m) => m.modelID)).toEqual(["deepseek-v4-pro", "deepseek-v4.1-flash"])
     // Cheapest by list price, then the next-highest usage. Muse Spark is a
@@ -929,16 +933,31 @@ describe("defaultPoolSplit", () => {
       models,
       ["priciest", "winner", "middle"],
       {
-        review: cut({ popular: 0, strong: 1 }, "review"),
-        default: cut({ cheap: 0, popular: 0, strong: 0 }),
+        review: cut({ popular: 0, strong: 1, value: 0 }, "review"),
+        default: cut({ cheap: 0, popular: 0, strong: 0, value: 0 }),
       },
     )
     expect(split.review.map((m) => m.modelID)).toEqual(["winner"])
   })
 
   test("no benchmark on any model keeps the output-price ranking", () => {
-    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
+    const split = defaultPoolSplit(catalog, leaderboard, {
+      default: cut({ popular: 1, value: 0 }),
+      review: cut({ strong: 2, value: 0 }, "review"),
+      disjoint: true,
+    })
     expect(split.review.map((m) => m.modelID)).toEqual(["deepseek-v4-pro", "deepseek-v4.1-flash"])
+  })
+
+  test("the built-in default cut takes the most-used model, value needs evidence", () => {
+    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
+    // The popular slot takes the leaderboard leader; without benchmark rows in
+    // the fixture the value slot stays empty (evidence is required), so the
+    // price-percentile fallback cannot fill it.
+    expect(split.default.map((m) => `${m.modelID}(${m.poolSlot})`)).toEqual([
+      "deepseek-v4.1-flash(popular)",
+    ])
+    expect(split.review.map((m) => `${m.modelID}(${m.poolSlot})`)).toEqual(["deepseek-v4-pro(strong)"])
   })
 
   test("the pools are disjoint and an unranked free model stays out", () => {
@@ -952,14 +971,22 @@ describe("defaultPoolSplit", () => {
     const split = defaultPoolSplit(
       [poolModel("only", 1, 2), poolModel("other", 3, 4)],
       ["only", "other"],
-      { disjoint: true },
+      {
+        default: cut({ popular: 1, value: 0 }),
+        review: cut({ strong: 2, value: 0 }, "review"),
+        disjoint: true,
+      },
     )
     expect(split.review.map((m) => m.modelID)).toEqual(["other", "only"])
     expect(split.default).toEqual([])
   })
 
   test("no leaderboard at all still yields disjoint pools from cost ranking", () => {
-    const split = defaultPoolSplit(catalog, [], { disjoint: true })
+    const split = defaultPoolSplit(catalog, [], {
+      default: cut({ cheap: 1, popular: 1, value: 0 }),
+      review: cut({ strong: 2, value: 0 }, "review"),
+      disjoint: true,
+    })
     const keys = [...split.default, ...split.review].map((m) => `${m.providerID}/${m.modelID}`)
     expect(new Set(keys).size).toBe(keys.length)
     expect(split.review).toHaveLength(2)
@@ -1033,7 +1060,11 @@ describe("defaultPoolSplit", () => {
   })
 
   test("each pick records the slot it was drawn for", () => {
-    const split = defaultPoolSplit(catalog, leaderboard, { disjoint: true })
+    const split = defaultPoolSplit(catalog, leaderboard, {
+      default: cut({ cheap: 1, popular: 1, value: 0 }),
+      review: cut({ strong: 2, value: 0 }, "review"),
+      disjoint: true,
+    })
     expect(split.default.map((m) => m.poolSlot)).toEqual(["cheap", "popular"])
     expect(split.review.map((m) => m.poolSlot)).toEqual(["strong", "strong"])
   })
@@ -1057,7 +1088,11 @@ describe("defaultPoolSplit", () => {
       "mimo-v2.6-pro",
       "minimax-m3.1-flash",
     ]
-    const split = defaultPoolSplit(models, board, { disjoint: true })
+    const split = defaultPoolSplit(models, board, {
+      default: cut({ cheap: 1, popular: 1, value: 0 }),
+      review: cut({ strong: 2, value: 0 }, "review"),
+      disjoint: true,
+    })
     // The cheap slot takes MiMo Flash (the lowest observed session cost) and
     // the popular slot admits GLM-5.3-Flash, the best-ranked model review's
     // strength picks left in the window (DeepSeek's top-usage slot is review's
@@ -1305,6 +1340,15 @@ describe("pool size and cost helpers", () => {
     expect(parsePoolDisjoint("yes").warning).toContain("not a boolean")
   })
 
+  test("benchmarkViews parses a positive count and clamps it", () => {
+    expect(parseBenchmarkViews(undefined).views).toBe(6)
+    expect(parseBenchmarkViews(4).views).toBe(4)
+    expect(parseBenchmarkViews(99).views).toBe(40)
+    expect(parseBenchmarkViews(0).views).toBe(6)
+    expect(parseBenchmarkViews("4").views).toBe(6)
+    expect(parseBenchmarkViews("4").warning).toContain("not a positive integer")
+  })
+
   test("the built-in cuts may pick the same model unless disjoint is enabled", () => {
     const models = [sizedModel("shared", 0.1, 0.3, 1_000_000), sizedModel("other", 0.2, 0.4, 1_000_000)]
     const board = models.map((model) => model.modelID)
@@ -1313,15 +1357,6 @@ describe("pool size and cost helpers", () => {
     const disjoint = defaultPoolSplit(models, board, { disjoint: true })
     const keys = [...disjoint.default, ...disjoint.review].map((m) => m.modelID)
     expect(new Set(keys).size).toBe(keys.length)
-  })
-
-  test("benchmarkViews parses a positive count and clamps it", () => {
-    expect(parseBenchmarkViews(undefined).views).toBe(6)
-    expect(parseBenchmarkViews(4).views).toBe(4)
-    expect(parseBenchmarkViews(99).views).toBe(40)
-    expect(parseBenchmarkViews(0).views).toBe(6)
-    expect(parseBenchmarkViews("4").views).toBe(6)
-    expect(parseBenchmarkViews("4").warning).toContain("not a positive integer")
   })
 
   test("the stats catalog maps provider-local ids to canonical ids", () => {

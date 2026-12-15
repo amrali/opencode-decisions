@@ -1145,27 +1145,25 @@ export interface PoolModel {
 }
 
 /** Default routing pool: window size plus the picks each kind gets.
- * Both pools are a union of the same three signals - lowest real token cost
- * (`cheap`), highest public usage (`popular`), and benchmark strength
- * (`strong`, output price as the fallback when a model has no benchmark) - so
- * a model the community drives cannot fall out just for being fourth cheapest.
- * A fourth signal, `value` (strength per unit of real cost), is available on
- * any cut but off by default. Review picks first: it is the reviewer, so it
- * takes strength only and no cost or usage slot. Default takes the remainder.
+ * Review picks first: it is the reviewer, so it takes the strongest model
+ * (`strong`, output price as the fallback when a model has no benchmark) and
+ * the best `value` (strength per unit of real cost), no cost or usage slot.
+ * Default takes the most-driven model (`popular`) and the best value. With
+ * `poolDisjoint: false` (the default) both cuts may overlap on a shared pick.
  * `defaultMinContext` keeps the default-kind picks out of the toy-model class:
  * the leaderboard also lists small 262k-context tiers beside the 1M-context
  * models people actually drive. It is a floor, not an exact-size test - a
  * model without a context window fails open. */
 export const DEFAULT_POOL = {
   topK: 18,
-  defaultCheap: 1,
+  defaultCheap: 0,
   defaultPopular: 1,
   defaultStrong: 0,
-  defaultValue: 0,
+  defaultValue: 1,
   reviewCheap: 0,
   reviewPopular: 0,
-  reviewStrong: 2,
-  reviewValue: 0,
+  reviewStrong: 1,
+  reviewValue: 1,
   defaultMinContext: 500_000,
   reviewMinContext: 0,
 } as const
@@ -2507,26 +2505,28 @@ function poolWindow(
   return large.length > 0 ? large : window
 }
 
-/** Both default pools from one window, disjoint by construction: review takes
- * its union of slots first - `reviewPopular` highest usage plus
- * `reviewStrong` strongest, no cost slot - then default-kind entries take the
- * same union (`defaultCheap`, `defaultPopular`, `defaultStrong`) over the rest.
- * A `value` count on either cut adds strength-per-cost picks after those
- * slots, but both built-in cuts leave it at zero. Review therefore keeps the
- * best models while the default kind cannot miss one the community drives.
+/** Both default pools from one window. Review-kind cuts take their slots
+ * first - `reviewStrong` strongest plus the `value` (strength-per-cost) pick,
+ * no cost or usage slot - then default-kind entries take theirs
+ * (`defaultPopular` plus the `value` pick) over the whole window; the two cuts
+ * may overlap on a shared pick unless the caller filters for disjointness
+ * (`poolDisjoint`). Auto gets the model the community actually drives plus a
+ * capable affordable model, Review gets the strongest model plus the best
+ * value.
  *
  * The cheap axis prices in the observed cache mix (cache-adjusted token cost,
- * scaled by the Go allowance when known). The strength axis percentiles the
- * benchmark observations on each model's opencode.ai/data page, grouped by
- * benchmark name and version; a model with no usable benchmark falls back to
- * its measured output price, so a catalog without benchmark rows ranks exactly
- * as before. The value axis divides that strength score by the same real cost
- * the cheap axis uses, and only considers models with benchmark evidence.
+ * scaled by the Go allowance when known). The strength axis normalizes each
+ * model's best run per curated single-version benchmark view against every
+ * catalog model reporting the view (normal CDF, see `strengthDetails`); a
+ * model with no usable benchmark falls back to its measured output price, so
+ * a catalog without benchmark rows ranks exactly as before. The value axis
+ * divides that strength score by the same real cost the cheap axis uses, and
+ * only considers models with benchmark evidence.
  *
  * Default-kind picks are filtered to the large-model class: an authenticated
  * Console lists small free tiers (200k-262k context) beside the 1M-context
- * models people actually drive, and those tiny tiers otherwise win every
- * cheap slot. The filter falls back to the unfiltered remainder when it
+ * models people actually drive, and those tiny tiers otherwise top the usage
+ * ranking. The filter falls back to the unfiltered remainder when it
  * would empty the default split, so a small-window catalog still routes. Both
  * pools skip models the Console refuses under the workspace's training-consent
  * switches (`needsTrainingOptIn`): with the switches off, free tiers and
@@ -2536,12 +2536,12 @@ function poolWindow(
  * Review is otherwise unfiltered: a strong 200k-context model must remain
  * eligible, and quality outranks price there.
  *
- * The built-in pair is fed by the two built-in entries' inlined cuts: review
- * takes its picks first, default takes the remainder. An entry that inlines
- * its own cut outside the built-in pair uses `poolCut`, an independent cut
- * over the same ranked window (review's slots included, since the user chose
- * it). Disjointness between review-kind and default-kind entries stays a
- * route-time rule. */
+ * The built-in pair is fed by the two built-in entries' inlined cuts over the
+ * same ranked window, which may overlap unless `poolDisjoint` filters. An
+ * entry that inlines its own cut outside the built-in pair uses `poolCut`, an
+ * independent cut over the same ranked window (review's slots included, since
+ * the user chose it). Disjointness between review-kind and default-kind
+ * entries stays a route-time rule. */
 export function defaultPoolSplit(
   models: readonly PoolModel[],
   leaderboard: readonly string[],

@@ -58,7 +58,7 @@ describe("rankPoolOrders", () => {
   })
 
   test("ranks the full window: other cuts' picks stay visible", () => {
-    // Six equal-cost models; the built-in review cut (2 strong) takes d and
+    // Six equal-cost models; a review cut of 2 strong takes d and
     // e, but the ranking is over the whole window, so the review picks keep
     // their strength positions.
     const mk = (modelID: string, g: number) => ({
@@ -74,7 +74,11 @@ describe("rankPoolOrders", () => {
     })
     const board = ["a", "b", "c", "d", "e", "f"]
     const orders = rankPoolOrders(pool, board)
-    const split = defaultPoolSplit(pool, board)
+    const split = defaultPoolSplit(pool, board, {
+      default: { cheap: 1, popular: 1, strong: 0, value: 0, topK: 18, minContext: 0 },
+      review: { cheap: 0, popular: 0, strong: 2, value: 0, topK: 18, minContext: 0 },
+      disjoint: true,
+    })
     expect(orders.cheap.map((m) => m.modelID)).toEqual(["a", "b", "c", "d", "e", "f"])
     expect(orders.popular.map((m) => m.modelID)).toEqual(["a", "b", "c", "d", "e", "f"])
     expect(orders.strong.map((m) => m.modelID)).toEqual(["d", "e", "a", "b", "c", "f"])

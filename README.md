@@ -153,7 +153,7 @@ Screening, scrubbing, the judgment tools (including `decision_find`), approvals,
 - User prompt text is never edited for instructions (scrub aside); guidance lives in the tool descriptions.
 - Compaction never rewrites user/assistant text and never applies partial decisions.
 - Approvals never override configured deny rules; automatic decisions are an explicit delegation, bounded by deterministic gates.
-- `Auto Review` never routes to a model in `Auto`'s pool: overlapping candidates, pool picks, and fallbacks are filtered before the review question is built.
+- With `poolDisjoint: true`, `Auto Review` never routes to a model in `Auto`'s pool: overlapping candidates, pool picks, and fallbacks are filtered before the review question is built. The default (`false`) lets the two pools share a model, so the strongest or best-value pick can serve both entries.
 
 ## Documentation
 
