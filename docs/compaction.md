@@ -1,4 +1,4 @@
-# System One compaction
+# Decision-model compaction
 
 On by default: set `"compaction": false` or `"compaction": { "enabled": false }` to stand it down. Replaces OpenCode's lossy summarizer with Jev verdicts per tool call (the approach is ported from [tamaratran/fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction)):
 

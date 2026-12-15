@@ -2,7 +2,7 @@
 
 An [OpenCode](https://opencode.ai) plugin that wires decision-model judgments - System One, with Jev as the default model - into OpenCode automatically, with no companion skill and no prompt plumbing.
 
-A **decision model** answers typed questions about content with calibrated probabilities instead of generating text. **System One** is the decision-model family this plugin speaks today, and **Jev** (`jev-1.13`, `jev-1.13-free`) is its default model - point it at any System One model per deployment (`model` option, `JEV_MODEL`) or per session (`/jev-models`). Tool and command names keep their historical `jev_` / `jev-` prefixes whatever model judges. The plugin puts those judgments at the judgment-shaped moments of an agent session:
+A **decision model** answers typed questions about content with calibrated probabilities instead of generating text. **System One** is the decision-model family this plugin speaks today, and **Jev** (`jev-1.13`, `jev-1.13-free`) is its default model - point it at any decision model the host serves per deployment (`model` option, `JEV_MODEL`) or per session (`/jev-models`); older hosts and the direct route need a System One endpoint. Tool and command names keep their historical `jev_` / `jev-` prefixes whatever model judges. The plugin puts those judgments at the judgment-shaped moments of an agent session:
 
 | Feature | What it does | Default |
 | --- | --- | --- |

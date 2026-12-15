@@ -1,7 +1,7 @@
 {
   "name": "opencode-decisions",
   "version": "0.1.0",
-  "description": "OpenCode plugin enforcing the TypeSafe System One (Jev) decision layer",
+  "description": "OpenCode plugin enforcing the TypeSafe decision-model layer (Jev is the default model)",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",

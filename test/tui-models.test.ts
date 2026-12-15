@@ -207,7 +207,7 @@ describe("/jev-models picker", () => {
     expect(harness.calls.set).toEqual([{ sessionID: "s1", model: "jev-1.13" }])
     expect(harness.calls.reset.length).toBe(0)
     expect(harness.toasts.at(-1)!.variant).toBe("success")
-    expect(harness.toasts.at(-1)!.message).toBe(`System One model for this session: ${jevModelTag("jev-1.13")}`)
+    expect(harness.toasts.at(-1)!.message).toBe(`Decision model for this session: ${jevModelTag("jev-1.13")}`)
     const label = harness.stores.get(JEV_MODEL_STORE_KEY)!
     expect(label.value.sessions?.["s1"]).toBe("jev-1.13")
     await harness.context.cleanup()

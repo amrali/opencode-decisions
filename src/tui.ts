@@ -11,7 +11,7 @@
 // markers. /jev-audit is the one event panel: /jev-screen-history retired
 // into its screen filter. The screen verdicts still toast here.
 //
-// Also drives /jev-models (switch the System One judgment model for the
+// Also drives /jev-models (switch the decision model for the
 // current session): the dialog calls the server half through the jev-config
 // rpc (src/rpc.ts), which verifies every pick with the init ping before
 // storing the pin. The prompt-footer marker for the active model renders in
@@ -588,9 +588,9 @@ export default {
         },
         {
           id: "jev.model",
-          title: "Switch System One model",
+          title: "Switch decision model",
           description:
-            "Pin the System One judgment model for this session; every pick is verified against the deployment first. Opens the model picker directly, like /models.",
+            "Pin the decision model for this session; every pick is verified against the deployment first. Opens the model picker directly, like /models.",
           group: "jev",
           palette: true,
           // No arguments: pressing enter on the autocomplete runs this
@@ -621,7 +621,7 @@ export default {
 
     // -- prompt footer markers --
     // "(auto)" (the routing entry marker) plus "(jev:<model>)" (the active
-    // System One judgment model, src/footer-jev-model.tsx). Failure of one
+    // decision model, src/footer-jev-model.tsx). Failure of one
     // marker module never hides the other.
     try {
       const markerCleanup = await footerMarker.setup(context)
@@ -638,9 +638,9 @@ export default {
       console.log(`[jev] tui: footer model marker unavailable: ${String((err as Error)?.message ?? err)}`)
     }
 
-    // -- /jev-models: switch this session's System One judgment model --
+    // -- /jev-models: switch this session's decision model --
     //
-    // Session-scoped like the native /models pick: it pins which System One
+    // Session-scoped like the native /models pick: it pins which decision
     // model jev's judged calls use in THIS session only, riding over the
     // configured chain (plugin "model" option / JEV_MODEL). Every pick is
     // verified against the deployment by the server half (same ping the init
@@ -687,7 +687,7 @@ export default {
               draft.ids = [model, ...rest].slice(0, 8)
             })
           } catch {}
-          toastOf(`System One model for this session: ${jevModelTag(model)}`, "success")
+          toastOf(`Decision model for this session: ${jevModelTag(model)}`, "success")
         } else {
           toastOf(`${model}: ${res?.message ?? "unavailable - kept the previous model"}`, "error", 15_000)
         }
@@ -701,7 +701,7 @@ export default {
         const res = await jev.reset({ sessionID })
         if (res?.ok) {
           writeLabel(sessionID, "")
-          toastOf("System One model cleared - this session rides the configured chain again", "success")
+          toastOf("Decision model cleared - this session rides the configured chain again", "success")
         } else {
           toastOf(`reset failed${res?.message ? `: ${res.message}` : ""}`, "error", 10_000)
         }
@@ -723,7 +723,7 @@ export default {
         }
         const sessionID = currentSessionID()
         if (!sessionID) {
-          toastOf("no active session - /jev-models pins the System One judgment model per session", "warning", 12_000)
+          toastOf("no active session - /jev-models pins the decision model per session", "warning", 12_000)
           return
         }
         const argTrim = String(arg ?? "").trim()
@@ -853,7 +853,7 @@ export default {
             : []),
         ]
         const picked = await dialog.select({
-          title: "System One model for this session",
+          title: "Decision model for this session",
           placeholder: "filter models (enter picks, ctrl+f favorites, ctrl+r resets)...",
           current: pick || baseRef,
           // Own matching, ordered like the live dialog's fuzzy search (the

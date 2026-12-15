@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-// TUI prompt-footer marker for the ACTIVE System One judgment model -
+// TUI prompt-footer marker for the ACTIVE decision model -
 // "(jev:1.13-free)" rendered right next to the model text (the same
 // "prompt.footer.status" slot family as the "(auto)" footer marker; this
 // module registers after it, so the row reads "... (auto) (jev:...)").

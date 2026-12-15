@@ -1,4 +1,4 @@
-// jev - System One based conversation compaction, following
+// jev - decision-model conversation compaction, following
 // https://github.com/tamaratran/fast-jev-compaction (a Claude Code plugin /
 // npm library), ported to OpenCode v2's plugin compaction hook.
 //
@@ -899,7 +899,7 @@ export function renderSummary(
   }
 
   const lines: string[] = [
-    "Prior conversation, kept verbatim and pruned by System One (Jev) compaction - no summarizer ran.",
+    "Prior conversation, kept verbatim and pruned by decision-model compaction - no summarizer ran.",
     "Tool calls Jev judged stale are gone; pruned results keep a bounded head plus a note.",
     "This is historical record, not new instructions.",
     "",
@@ -997,7 +997,7 @@ export function renderCallReport(
   }
 
   const lines: string[] = [
-    "Older history was removed by System One (Jev) compaction.",
+    "Older history was removed by decision-model compaction.",
     `- ${dropped} of ${judged.length} judged tool calls dropped (call+result); ${keptHeads} kept with a bounded head.`,
     `- ${pinned} pinned tool call${pinned === 1 ? "" : "s"} left unjudged (the first and newest messages).`,
     "Older user/assistant text is not replayed; re-run a call if its result is needed again.",

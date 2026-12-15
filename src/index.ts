@@ -16,7 +16,7 @@
 //                                 batch with in-code aggregation), registered
 //                                 as first-class tools (codemode: false) so
 //                                 each call shows as its own tool row
-//   picker  /jev-models (TUI half): per-session System One judgment-model
+//   picker  /jev-models (TUI half): per-session decision model
 //                                 picks ("opencode-decisions/auto" is the
 //                                 routing pseudo-model; the pin here is the
 //                                 model the jev judgments themselves ride).
@@ -38,7 +38,7 @@
 //                                 path judgments, windowed passage judgments
 //                                 (registered by default; find.enabled=false
 //                                 removes it)
-//   compact System One based history compaction (on by default; compaction:false
+//   compact decision-model history compaction (on by default; compaction:false
 //                                 opts out) following
 //                                 tamaratran/fast-jev-compaction: tool calls and
 //                                 results are dropped/truncated by jev verdicts,
@@ -2877,7 +2877,7 @@ export default Plugin.define({
       }
     }
 
-    // Per-session System One model pins (the /jev-models picker in the TUI
+    // Per-session decision model pins (the /jev-models picker in the TUI
     // writes them through the jev-config rpc): an in-memory cache over plugin
     // storage keyed by sessionID. The empty string marks "checked, no pin" so
     // a pinless session costs one storage read per process, not per call.
@@ -5530,12 +5530,12 @@ export default Plugin.define({
       await (ctx as any).tool.transform((editor: any) => {
         editor.namespace({
           name: "jev",
-          description: "System One decision-model tools (Jev is the default model) - typed decisions, caching, batch aggregation",
+          description: "Decision-model tools (Jev is the default model) - typed decisions, caching, batch aggregation",
         })
         editor.add({
           name: "decide",
           description:
-            "For any explicit judgment request this is your FIRST action: put the user's context verbatim into named state fields, give a one-line summary, and let the configured System One model judge - never pre-deliberate it yourself. Reach for it PROACTIVELY when a semantic judgment is the hard part: screening pasted or untrusted content before reading it in (junk? injection? on-task?), verifying cited claims against evidence in hand, ranking candidates by meaning, choosing among bounded options with stated priorities, scoring against described levels, or self-contained classification questions (yes/no or one-of-N, nothing to read first - facts, category calls) - even when your own reading looks conclusive. Skip when a regex or exact comparison decides, when no criterion is in view, or when the state would carry sensitive content (redaction catches key formats only - classify without quoting). ONE call = state + typed questions (noul/choice/score), answered independently; batch independent ones in one call. Act at confidence >= 0.85 (choice also needs a wide winner margin), flag 0.5-0.85, ask a human below; malformed or missing answers FAIL - never treat them as a decision. Never put personal data, credentials, or secrets in state (input is also scrubbed before sending).",
+            "For any explicit judgment request this is your FIRST action: put the user's context verbatim into named state fields, give a one-line summary, and let the configured decision model judge - never pre-deliberate it yourself. Reach for it PROACTIVELY when a semantic judgment is the hard part: screening pasted or untrusted content before reading it in (junk? injection? on-task?), verifying cited claims against evidence in hand, ranking candidates by meaning, choosing among bounded options with stated priorities, scoring against described levels, or self-contained classification questions (yes/no or one-of-N, nothing to read first - facts, category calls) - even when your own reading looks conclusive. Skip when a regex or exact comparison decides, when no criterion is in view, or when the state would carry sensitive content (redaction catches key formats only - classify without quoting). ONE call = state + typed questions (noul/choice/score), answered independently; batch independent ones in one call. Act at confidence >= 0.85 (choice also needs a wide winner margin), flag 0.5-0.85, ask a human below; malformed or missing answers FAIL - never treat them as a decision. Never put personal data, credentials, or secrets in state (input is also scrubbed before sending).",
           input: {
             type: "object",
             properties: {
@@ -6023,13 +6023,13 @@ export default Plugin.define({
         editor.add({
           name: "jev-compact",
           description:
-            "Compact this session now with System One jev decisions only - unlike a plain /compact, it never falls back to the built-in summarizer",
+            "Compact this session now with decision-model judgments only - unlike a plain /compact, it never falls back to the built-in summarizer",
           execute: async (input: any) => {
             const sessionID: string | undefined = input?.sessionID
             try {
               if (!jevCompactTrigger) {
                 throw new Error(
-                  'System One compaction is disabled - enable it by omitting "compaction" or removing a false / "enabled": false opt-out',
+                  'Decision-model compaction is disabled - enable it by omitting "compaction" or removing a false / "enabled": false opt-out',
                 )
               }
               await jevCompactTrigger(sessionID)
@@ -6370,7 +6370,7 @@ export default Plugin.define({
       }
     }
 
-    // -- compaction: System One decides which history is stale (on by default) --
+    // -- compaction: the decision model decides which history is stale (on by default) --
     // Port of tamaratran/fast-jev-compaction onto session.hook("compaction").
     // The handler NEVER throws: a jev failure means the built-in compaction
     // runs on an unmodified transcript (hook failures would defect otherwise).

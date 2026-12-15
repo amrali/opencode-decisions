@@ -4349,7 +4349,7 @@ export function jevUserError(message: unknown): JevUserError | undefined {
     return { title: "jev: free tier only works inside the OpenCode app" }
   }
   if (/insufficient/i.test(text) || /jev: 402\b/i.test(text)) {
-    return { title: "jev: System One account has no funds (402) - top up in the OpenCode Console" }
+    return { title: "jev: decision-model deployment has no funds (402) - top up with the provider" }
   }
   if (/no credential/i.test(text)) {
     return {
@@ -4452,7 +4452,7 @@ export function footerAutoLabel(
 }
 
 // ---------------------------------------------------------------------------
-// /jev-models: per-session System One judgment-model picks
+// /jev-models: per-session decision model picks
 //
 // The picker's candidate list is discovered from the models.dev decision
 // catalog (no System One deployment exposes a listing route; the catalog's
