@@ -12,12 +12,16 @@ export function legacySeededStore<T extends object>(
   initial: T,
   options?: { key?: string },
 ): readonly [T, (mutation: (draft: T) => void) => Promise<void> | void] {
+  const store = context.storage.store as <V extends object>(
+    storeKey: string,
+    storeOptions: { initial: V; key?: string },
+  ) => readonly [V, (mutation: (draft: V) => void) => Promise<void> | void]
   let seed = initial
   try {
-    const [legacy] = context.storage.store<T>(legacyKey, { initial })
+    const [legacy] = store<T>(legacyKey, { initial })
     if (legacy && JSON.stringify(legacy) !== JSON.stringify(initial)) seed = legacy
   } catch {
     // No legacy store on this host.
   }
-  return context.storage.store<T>(key, { initial: seed, ...(options ?? {}) })
+  return store<T>(key, { initial: seed, ...(options ?? {}) })
 }

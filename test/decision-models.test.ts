@@ -89,7 +89,7 @@ describe("effectiveDecisionModel", () => {
 })
 
 describe("decisionModelTag", () => {
-  test("strips the redundant decision- prefix", () => {
+  test("strips the real jev- model prefix for display", () => {
     expect(decisionModelTag("jev-1.13-free")).toBe("(decision:1.13-free)")
     expect(decisionModelTag("jev-1.13")).toBe("(decision:1.13)")
   })

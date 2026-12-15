@@ -636,7 +636,12 @@ export async function migrateLegacyStorage(storage: any): Promise<void> {
       failed = true
     }
   }
-  if (typeof storage.scan === "function") {
+  if (typeof storage.scan !== "function") {
+    // Without a prefix scan the dynamic keys cannot be found here; the pin
+    // and grant lookup paths read the legacy key on a miss instead. Do not
+    // mark the migration done so fixed keys are retried next setup too.
+    failed = true
+  } else {
     for (const [oldPrefix, newPrefix] of prefixes) {
       try {
         let after: string | undefined

@@ -2905,6 +2905,11 @@ export default Plugin.define({
       let stored: any
       try {
         stored = await (ctx as any).storage.get(pinKeyOf(sessionID))
+        if (stored === undefined) {
+          // Hosts without storage.scan cannot migrate dynamic keys; a pinned
+          // session still finds its legacy value this way.
+          stored = await (ctx as any).storage.get(`jev-model-pin/${sessionID}`)
+        }
       } catch {
         stored = undefined
       }
@@ -4757,7 +4762,9 @@ export default Plugin.define({
         const loadGrants = async (): Promise<Record<string, number>> => {
           if (grantsLoaded) return projectGrants
           try {
-            projectGrants = pruneEscalationGrants(await (ctx as any).storage.get(GRANTS_KEY))
+            let blob = await (ctx as any).storage.get(GRANTS_KEY)
+            if (blob === undefined) blob = await (ctx as any).storage.get(`jev-approval-grants/${location || "default"}`)
+            projectGrants = pruneEscalationGrants(blob)
             grantsLoaded = true
           } catch {
             // retry on the next request - an empty blob keeps every deny
