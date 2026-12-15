@@ -180,15 +180,14 @@ pin storage). Rationale worth remembering when extending it:
   DeepSeek V4.1 `v4p1-flash`) is skipped instead of guessed.
   The review split takes the most-used model plus the 2 strongest by
   benchmark score - review needs capable models, so it gets no cheap slot.
-  The default split is a union of three signals over the remainder: the
-  lowest **real** cost, the
-  highest public usage, and the next strongest. The usage slot is what
-  keeps a model the community drives from falling out just because three
-  cheaper ones exist (GLM-5.3-Flash was rank 3 by usage and 4th by cost).
-  Weights are 1/1/1: a wider cheap band would crowd out the popular and
-  strong slots, and review's 1 popular + 2 strong reproduces the previous
-  strongest-only trio on today's catalog while still swapping in a model
-  the community actually drives when one outranks it.
+  The default split is a union of two signals over the remainder: the lowest
+  **real** cost and the highest public usage. The usage slot is what keeps a
+  model the community drives from falling out just because three cheaper ones
+  exist (GLM-5.3-Flash was rank 3 by usage and 4th by cost). A third signal,
+  `value` (benchmark strength divided by the same real cost, with benchmark
+  evidence required), is available on any cut but off on both built-ins; it
+  was added so a user can opt into a capable model at good value without a
+  baked model id.
   All four sections of the opencode.ai/data body feed the picks, not just
   the leaderboard order: `sessionCost` (observed real spend) is the first
   cost key, then cache-adjusted token cost - measured
@@ -248,9 +247,10 @@ pin storage). Rationale worth remembering when extending it:
   **Pool cut** (2026-11-03): the Console cut is inlined on the entry itself
   under `pool` (`parsePoolSplit` in `src/logic.ts`), so there is no
   shared pool registry: `true` takes the kind's built-in cut, `false`
-  disables it, and an object sets `cheap`/`popular`/`strong`/`topK`/
+  disables it, and an object sets `cheap`/`popular`/`strong`/`value`/`topK`/
   `minContext`. The built-in cuts are `DEFAULT_POOL_SPLITS` (default
-  1/1/1 with a 500k floor, review 0/1/2 with none). Review-first evaluation
+  1 cheap + 1 popular with a 500k floor, review 2 strong with none; `value`
+  is off on both). Review-first evaluation
   of the two built-in entries is what keeps their cuts disjoint; an entry
   that inlines its own cut gets an independent slice over the same ranked
   window (`poolCut`), since the user chose it. Route-time review

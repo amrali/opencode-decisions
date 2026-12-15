@@ -121,7 +121,7 @@ them here.
   criteria, independent of an inlined cut). The Console cut inlines on the
   entry itself under
   `pool` (`true` takes the kind's built-in cut, `false` disables it, an
-  object sets `cheap`/`popular`/`strong`/`topK`/`minContext`), with
+  object sets `cheap`/`popular`/`strong`/`value`/`topK`/`minContext`), with
   `favorites` beside it, so there is no shared pool registry; a review-kind
   entry still subtracts the `default` entry's pool at route time. `pool`
   carries a boolean-or-object

@@ -111,6 +111,7 @@ export function rankingSection(
     ["cheap", ranking.cheap],
     ["popular", ranking.popular],
     ["strong", ranking.strong],
+    ["value", ranking.value ?? []],
   ]
   if (!expanded) {
     const n = ranking.cheap.length
@@ -122,7 +123,7 @@ export function rankingSection(
           text:
             n === 0
               ? `${n} models · leaderboard ${ranking.source}`
-              : `${n} models · cheap / popular / strong${blocked} · press p to expand`,
+              : `${n} models · cheap / popular / strong / value${blocked} · press p to expand`,
           muted: n === 0,
         },
       ],

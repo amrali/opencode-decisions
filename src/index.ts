@@ -1757,7 +1757,7 @@ async function loadBenchmarks(ctx: any): Promise<void> {
       } else {
         BENCHMARK_AT = Date.now()
         console.log(
-          `[decision] route: benchmarks unavailable (${live}) - the strong axis falls back to output price`,
+          `[decision] route: benchmarks unavailable (${live}) - the strong axis falls back to output price and value slots stay empty`,
         )
       }
     }
@@ -3683,10 +3683,10 @@ export default Plugin.define({
       }
 
       // The pool an entry routes from: the session's chat catalog ranked by
-      // public usage, split by cost and benchmark strength (cheapest for the
-      // default kind, strongest for review). The built-in pair is cut together
-      // so review keeps the best models; an entry that inlines its own shape
-      // gets an independent cut. Empty when the session serves no chat model.
+      // public usage, split by cost, benchmark strength and (when a cut opts
+      // in) strength per cost. The built-in pair is cut together so review
+      // keeps the best models; an entry that inlines its own shape gets an
+      // independent cut. Empty when the session serves no chat model.
       const defaultCandidates = (entry: ParsedRouteEntry, agentFloor = 0): Candidate[] => {
         if (!entry.usePool) return []
         const pool = routingPool()
@@ -3853,7 +3853,7 @@ export default Plugin.define({
         const pool = routingPool()
         const source = LEADERBOARD_SOURCE ?? "unknown"
         if (pool.length === 0) {
-          return { source, cheap: [], popular: [], strong: [], routes: [], consentBlocked: [] }
+          return { source, cheap: [], popular: [], strong: [], value: [], routes: [], consentBlocked: [] }
         }
         const orders = rankPoolOrders(pool, LEADERBOARD, { consent: CONSOLE_CONSENT, benchmarks: BENCHMARK_SCORES })
         // Every enabled routing entry's usable candidates, so the panel can
@@ -3866,6 +3866,7 @@ export default Plugin.define({
           cheap: orders.cheap.map(candidateKey),
           popular: orders.popular.map(candidateKey),
           strong: orders.strong.map(candidateKey),
+          value: orders.value.map(candidateKey),
           routes,
           consentBlocked: orders.consentBlocked.map(candidateKey),
         }

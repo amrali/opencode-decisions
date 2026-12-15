@@ -30,7 +30,7 @@ const R = benched("r", 5, 5)
 const T = benched("t", 100, 30)
 const POOL = [P, Q, R, T]
 
-const noReview = { cheap: 0, popular: 0, strong: 0, topK: 18, minContext: 0 }
+const noReview = { cheap: 0, popular: 0, strong: 0, value: 0, topK: 18, minContext: 0 }
 
 describe("rankPoolOrders", () => {
   test("ranks only the routing window: outside-window models are invisible", () => {
@@ -42,12 +42,19 @@ describe("rankPoolOrders", () => {
     expect(orders.cheap.map((m) => m.modelID)).toEqual(["p", "q", "r"])
     expect(orders.popular.map((m) => m.modelID)).toEqual(["p", "q", "r"])
     expect(orders.strong.map((m) => m.modelID)).toEqual(["p", "q", "r"])
+    expect(orders.value.map((m) => m.modelID)).toEqual(["p", "q", "r"])
   })
 
   test("the first strong entry equals poolCut's pick over the same window", () => {
     const orders = rankPoolOrders(POOL, ["p", "q", "r"], { review: noReview })
-    const cut = poolCut(POOL, ["p", "q", "r"], { cheap: 0, popular: 0, strong: 1, topK: 18, minContext: 0 })
+    const cut = poolCut(POOL, ["p", "q", "r"], { cheap: 0, popular: 0, strong: 1, value: 0, topK: 18, minContext: 0 })
     expect(cut.map(candidateKey)).toEqual([candidateKey(orders.strong[0]!)])
+  })
+
+  test("the first value entry equals poolCut's pick over the same window", () => {
+    const orders = rankPoolOrders(POOL, ["p", "q", "r"], { review: noReview })
+    const cut = poolCut(POOL, ["p", "q", "r"], { cheap: 0, popular: 0, strong: 0, value: 1, topK: 18, minContext: 0 })
+    expect(cut.map(candidateKey)).toEqual([candidateKey(orders.value[0]!)])
   })
 
   test("ranks the full window: other cuts' picks stay visible", () => {
@@ -86,6 +93,8 @@ describe("rankPoolOrders", () => {
     const orders = rankPoolOrders([b, a, c, noPrice], [], { review: noReview })
     expect(orders.cheap.map((m) => m.modelID)).toEqual(["a", "b", "c", "z"])
     expect(orders.strong.map((m) => m.modelID)).toEqual(["a", "b", "c", "z"])
+    // The unscored model has no benchmark evidence, so value cannot pick it.
+    expect(orders.value.map((m) => m.modelID)).toEqual(["a", "b", "c"])
   })
 
   test("popular is the window in leaderboard order, canonical ids matched", () => {
@@ -97,6 +106,9 @@ describe("rankPoolOrders", () => {
     // out of every list.
     expect(orders.popular.map((m) => m.modelID)).toEqual(["mx", "other"])
     expect(orders.cheap.map((m) => m.modelID)).toEqual(["mx", "other"])
+    // Only two models are in the window, so no benchmark group has three
+    // reporters and value has no evidence to rank by.
+    expect(orders.value).toEqual([])
   })
 
   test("consent-blocked models are listed, never ranked", () => {
@@ -108,6 +120,8 @@ describe("rankPoolOrders", () => {
     expect(orders.cheap.map((m) => m.modelID)).toEqual(["p"])
     expect(orders.popular.map((m) => m.modelID)).toEqual(["p"])
     expect(orders.strong.map((m) => m.modelID)).toEqual(["p"])
+    // A one-model window has no usable benchmark group, so value is empty.
+    expect(orders.value).toEqual([])
     expect(orders.consentBlocked.map((m) => m.modelID)).toEqual(["p-free"])
   })
 
@@ -116,6 +130,7 @@ describe("rankPoolOrders", () => {
     expect(orders.cheap).toEqual([])
     expect(orders.popular).toEqual([])
     expect(orders.strong).toEqual([])
+    expect(orders.value).toEqual([])
     expect(orders.consentBlocked).toEqual([])
   })
 })

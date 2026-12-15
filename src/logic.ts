@@ -443,8 +443,9 @@ const levelCriteria = (level: string): string => EFFORT_CRITERIA[level] ?? level
 // ---------------------------------------------------------------------------
 
 /** The default-pool slot a pick was drawn for: `cheap` (lowest real cost),
- * `popular` (highest public usage), or `strong` (benchmark strength). */
-export type PickSlot = "cheap" | "popular" | "strong"
+ * `popular` (highest public usage), `strong` (benchmark strength), or `value`
+ * (strength per unit of real cost). */
+export type PickSlot = "cheap" | "popular" | "strong" | "value"
 
 export interface Candidate {
   providerID: string
@@ -546,7 +547,7 @@ export interface RouteSourcesConfig {
 }
 
 // Reads an entry's candidate sources:
-//   { "favorites": true, "pool"?: true | false | { cheap?, popular?, strong?, topK?, minContext? } }
+//   { "favorites": true, "pool"?: true | false | { cheap?, popular?, strong?, value?, topK?, minContext? } }
 // Sources are off unless explicitly enabled - they widen what routing may
 // switch to, so absent or malformed keys must never turn them on.
 export function parseRouteSources(raw: unknown, kind: RouteEntryKind = "default"): RouteSourcesConfig {
@@ -709,7 +710,7 @@ function removedSourceWarnings(key: string, raw: unknown): string[] {
   }
   if (typeof raw.pool === "string" && raw.pool.trim() !== "auto") {
     warnings.push(
-      `"routes.${key}.pool" no longer names a pool - inline the cut as { "cheap": 1, "popular": 1, "strong": 1 }, or use true for the kind's built-in cut`,
+      `"routes.${key}.pool" no longer names a pool - inline the cut as { "cheap": 1, "popular": 1, "strong": 1, "value": 1 }, or use true for the kind's built-in cut`,
     )
   }
   return warnings
@@ -1136,18 +1137,21 @@ export interface PoolModel {
   /** 1-based position in the public top-models list, when ranked. */
   usageRank?: number
   /** Benchmark observations from the model's opencode.ai/data page. The
-   * strong axis percentiles these within the pool; an empty list means the
-   * page had none, which falls back to output price. */
+   * strong axis percentiles these within the pool, and the value axis divides
+   * that score by real cost; an empty list means the page had none, which
+   * falls back to output price on the strong axis and excludes the model from
+   * the value axis. */
   benchmarks?: BenchmarkScore[]
 }
 
 /** Default routing pool: window size plus the picks each kind gets.
  * Both pools are a union of the same three signals - lowest real token cost
- * (`cheap`), highest public usage (`popular`), highest benchmark strength
+ * (`cheap`), highest public usage (`popular`), and benchmark strength
  * (`strong`, output price as the fallback when a model has no benchmark) - so
  * a model the community drives cannot fall out just for being fourth cheapest.
- * Review picks first: it is the reviewer, so it takes strength only and no
- * cost or usage slot. Default takes the remainder.
+ * A fourth signal, `value` (strength per unit of real cost), is available on
+ * any cut but off by default. Review picks first: it is the reviewer, so it
+ * takes strength only and no cost or usage slot. Default takes the remainder.
  * `defaultMinContext` keeps the default-kind picks out of the toy-model class:
  * the leaderboard also lists small 262k-context tiers beside the 1M-context
  * models people actually drive. It is a floor, not an exact-size test - a
@@ -1157,9 +1161,11 @@ export const DEFAULT_POOL = {
   defaultCheap: 1,
   defaultPopular: 1,
   defaultStrong: 0,
+  defaultValue: 0,
   reviewCheap: 0,
   reviewPopular: 0,
   reviewStrong: 2,
+  reviewValue: 0,
   defaultMinContext: 500_000,
   reviewMinContext: 0,
 } as const
@@ -1172,6 +1178,8 @@ export interface PoolSplitCounts {
   popular: number
   /** Strongest picks left after cheap and popular. */
   strong: number
+  /** Best strength-per-cost picks left after cheap, popular and strong. */
+  value: number
 }
 
 /** One split: the slot counts plus that split's own window and floor. */
@@ -1190,6 +1198,7 @@ export const DEFAULT_POOL_SPLITS: Record<RouteEntryKind, PoolSplitConfig> = {
     cheap: DEFAULT_POOL.defaultCheap,
     popular: DEFAULT_POOL.defaultPopular,
     strong: DEFAULT_POOL.defaultStrong,
+    value: DEFAULT_POOL.defaultValue,
     topK: DEFAULT_POOL.topK,
     minContext: DEFAULT_POOL.defaultMinContext,
   },
@@ -1197,6 +1206,7 @@ export const DEFAULT_POOL_SPLITS: Record<RouteEntryKind, PoolSplitConfig> = {
     cheap: DEFAULT_POOL.reviewCheap,
     popular: DEFAULT_POOL.reviewPopular,
     strong: DEFAULT_POOL.reviewStrong,
+    value: DEFAULT_POOL.reviewValue,
     topK: DEFAULT_POOL.topK,
     minContext: DEFAULT_POOL.reviewMinContext,
   },
@@ -1225,6 +1235,7 @@ export function parsePoolSplit(raw: unknown, kind: RouteEntryKind = "default"): 
     cheap: poolCount(entry.cheap, defaults.cheap, topK),
     popular: poolCount(entry.popular, defaults.popular, topK),
     strong: poolCount(entry.strong, defaults.strong, topK),
+    value: poolCount(entry.value, defaults.value, topK),
     topK,
     minContext: poolMinContext(entry.minContext, defaults.minContext),
   }
@@ -1239,12 +1250,13 @@ export function maxPoolTopK(configs: Iterable<PoolSplitConfig>): number {
 }
 
 /** One split rendered for logs/status, omitting zero slots
- * ("1 cheap + 1 popular + 1 strong"). */
+ * ("1 cheap + 1 popular + 1 value"). */
 export function poolShapeText(counts: PoolSplitCounts): string {
   const parts: string[] = []
   if (counts.cheap > 0) parts.push(`${counts.cheap} cheap`)
   if (counts.popular > 0) parts.push(`${counts.popular} popular`)
   if (counts.strong > 0) parts.push(`${counts.strong} strong`)
+  if (counts.value > 0) parts.push(`${counts.value} value`)
   return parts.length > 0 ? parts.join(" + ") : "no picks"
 }
 
@@ -2093,6 +2105,39 @@ export function strongestModels(
     .slice(0, Math.max(0, n))
 }
 
+/** The `n` best strength-per-cost models. Only models with benchmark evidence
+ * qualify: a model with no groups sits at the neutral 0.5 on the strong axis,
+ * which would otherwise make the cheapest unscored model look like the best
+ * value. A zero real cost is infinite value (a paid-everything comparison
+ * cannot beat it); an unknown cost excludes the model. Ties break by usage
+ * rank then model id, matching the other axes. */
+export function valueModels(
+  pool: readonly PoolModel[],
+  n: number,
+  strength: ReadonlyMap<string, number>,
+  groups: ReadonlyMap<string, number>,
+  costOf: (model: PoolModel) => number | undefined = poolRunCost,
+): PoolModel[] {
+  const ratio = (model: PoolModel): number | undefined => {
+    if ((groups.get(candidateKey(model)) ?? 0) <= 0) return undefined
+    const score = strength.get(candidateKey(model))
+    const cost = costOf(model)
+    if (score === undefined || cost === undefined) return undefined
+    return cost <= 0 ? Number.POSITIVE_INFINITY : score / cost
+  }
+  return [...pool]
+    .filter((model) => ratio(model) !== undefined)
+    .sort((a, b) => {
+      const va = ratio(a) ?? Number.NEGATIVE_INFINITY
+      const vb = ratio(b) ?? Number.NEGATIVE_INFINITY
+      if (va !== vb) return vb - va
+      const ra = a.usageRank ?? Number.POSITIVE_INFINITY
+      const rb = b.usageRank ?? Number.POSITIVE_INFINITY
+      return ra !== rb ? ra - rb : compareModelIDs(a, b)
+    })
+    .slice(0, Math.max(0, n))
+}
+
 /** Caps for the `<candidate-models>` block: one row per model the question can
  * offer (`MAX_OPTIONS`), so no option is judged without its facts. An
  * over-long row is trimmed at a field boundary; rows are never dropped. */
@@ -2220,17 +2265,18 @@ interface PoolSlots {
   cheap: number
   popular: number
   strong: number
+  value: number
 }
 
 /** One pool from a window: the `cheap` lowest real cost, then the `popular`
- * highest-usage models left, then the `strong` strongest of what remains.
- * `window` keeps leaderboard order, so popular is a plain slice. `strength` is
- * computed over the whole window, so a model's score does not drift as slots
- * fill. */
+ * highest-usage models left, then the `strong` strongest and the `value`
+ * best strength-per-cost of what remains. `window` keeps leaderboard order,
+ * so popular is a plain slice. Strength is computed over the whole window, so
+ * a model's score does not drift as slots fill. */
 function poolSlots(
   window: readonly PoolModel[],
   slots: PoolSlots,
-  strength: ReadonlyMap<string, number>,
+  detail: StrengthDetail,
 ): PoolModel[] {
   const cheap = cheapestModels(window, slots.cheap, poolRunCost)
   const used = new Set(cheap.map(candidateKey))
@@ -2238,13 +2284,22 @@ function poolSlots(
     .filter((model) => !used.has(candidateKey(model)))
     .slice(0, Math.max(0, slots.popular))
   for (const model of popular) used.add(candidateKey(model))
-  const strong = strongestModels(
-    window.filter((model) => !used.has(candidateKey(model))),
-    slots.strong,
-    (model) => strength.get(candidateKey(model)),
+  const remaining = window.filter((model) => !used.has(candidateKey(model)))
+  const strong = strongestModels(remaining, slots.strong, (model) => detail.scores.get(candidateKey(model)))
+  for (const model of strong) used.add(candidateKey(model))
+  const value = valueModels(
+    remaining.filter((model) => !used.has(candidateKey(model))),
+    slots.value,
+    detail.scores,
+    detail.groups,
   )
   const tag = (slot: PickSlot) => (model: PoolModel): PoolModel => ({ ...model, poolSlot: slot })
-  return [...cheap.map(tag("cheap")), ...popular.map(tag("popular")), ...strong.map(tag("strong"))]
+  return [
+    ...cheap.map(tag("cheap")),
+    ...popular.map(tag("popular")),
+    ...strong.map(tag("strong")),
+    ...value.map(tag("value")),
+  ]
 }
 
 /** The ranked window one cut picks from: leaderboard order truncated to the
@@ -2263,17 +2318,18 @@ function poolWindow(
 /** Both default pools from one window, disjoint by construction: review takes
  * its union of slots first - `reviewPopular` highest usage plus
  * `reviewStrong` strongest, no cost slot - then default-kind entries take the
- * same union (`defaultCheap`, `defaultPopular`, `defaultStrong`) over the
- * rest. Review therefore keeps the best models while the default kind cannot
- * miss one the community actually drives and can still escalate to a capable
- * one.
+ * same union (`defaultCheap`, `defaultPopular`, `defaultStrong`) over the rest.
+ * A `value` count on either cut adds strength-per-cost picks after those
+ * slots, but both built-in cuts leave it at zero. Review therefore keeps the
+ * best models while the default kind cannot miss one the community drives.
  *
  * The cheap axis prices in the observed cache mix (cache-adjusted token cost,
  * scaled by the Go allowance when known). The strength axis percentiles the
  * benchmark observations on each model's opencode.ai/data page, grouped by
  * benchmark name and version; a model with no usable benchmark falls back to
  * its measured output price, so a catalog without benchmark rows ranks exactly
- * as before.
+ * as before. The value axis divides that strength score by the same real cost
+ * the cheap axis uses, and only considers models with benchmark evidence.
  *
  * Default-kind picks are filtered to the large-model class: an authenticated
  * Console lists small free tiers (200k-262k context) beside the 1M-context
@@ -2303,7 +2359,7 @@ export function defaultPoolSplit(
     /** Cut for the `kind: "review"` pair; defaults to the built-in shape. */
     review?: PoolSplitConfig
     consent?: TrainingConsent
-    /** Catalog-wide benchmark rows for the strong axis (see `strengthDetails`). */
+    /** Catalog-wide benchmark rows for the strong and value axes (see `strengthDetails`). */
     benchmarks?: BenchmarkUniverse
   } = {},
 ): PoolSplit {
@@ -2320,7 +2376,7 @@ export function defaultPoolSplit(
   const reviewKeys = new Set(review.map(candidateKey))
   const defaultWindow = window.filter((model) => !reviewKeys.has(candidateKey(model)))
   return {
-    default: poolSlots(defaultWindow, defaultCfg, strengthScores(defaultWindow, options.benchmarks)),
+    default: poolSlots(defaultWindow, defaultCfg, strengthDetails(defaultWindow, options.benchmarks)),
     review,
   }
 }
@@ -2339,7 +2395,7 @@ function poolWindows(
 ): { window: PoolModel[]; review: PoolModel[] } {
   const usable = models.filter((model) => !needsTrainingOptIn(model, consent))
   const reviewWindow = poolWindow(usable, leaderboard, reviewCfg)
-  const review = poolSlots(reviewWindow, reviewCfg, strengthScores(reviewWindow, benchmarks))
+  const review = poolSlots(reviewWindow, reviewCfg, strengthDetails(reviewWindow, benchmarks))
   const window = poolWindow(usable, leaderboard, defaultCfg)
   return { window, review }
 }
@@ -2355,23 +2411,24 @@ export function poolCut(
 ): PoolModel[] {
   const usable = models.filter((model) => !needsTrainingOptIn(model, options.consent))
   const window = poolWindow(usable, leaderboard, cfg)
-  return poolSlots(window, cfg, strengthScores(window, options.benchmarks))
+  return poolSlots(window, cfg, strengthDetails(window, options.benchmarks))
 }
 
 /** One window ranking per source axis, for `/decision-status`'s expandable
  * pool-ranking section. The comparators are the cuts' own
- * (`cheapestModels`, `strongestModels`, leaderboard order), so every list
- * agrees with the picks on ties:
+ * (`cheapestModels`, `strongestModels`, `valueModels`, leaderboard order), so
+ * every list agrees with the picks on ties:
  *
  * The lists cover the default cut's window - the catalog matched to the
  * leaderboard, truncated to `topK`, context-floored - without subtracting
  * other cuts' picks, so those stay visible; the caller marks them from each
  * routing entry's own pool. `cheap` is ascending real cost (`poolRunCost`,
  * the cheap axis the cuts use, unknown costs last, ties by model id),
- * `popular` is leaderboard order, and `strong` is benchmark strength by the
- * same window-relative scores the cuts compare. With no usable leaderboard
- * the window fails open to the whole pool ranked by blended price, so a
- * degraded ranking still shows candidates.
+ * `popular` is leaderboard order, `strong` is benchmark strength by the
+ * same window-relative scores the cuts compare, and `value` is that score
+ * divided by real cost (models without benchmark evidence are not ranked).
+ * With no usable leaderboard the window fails open to the whole pool ranked
+ * by blended price, so a degraded ranking still shows candidates.
  *
  * Consent-blocked models are ranked by nothing: they can never be picked, so
  * they ride out in `consentBlocked` for the panel to list. */
@@ -2379,6 +2436,7 @@ export interface PoolRankOrders {
   cheap: PoolModel[]
   popular: PoolModel[]
   strong: PoolModel[]
+  value: PoolModel[]
   consentBlocked: PoolModel[]
 }
 
@@ -2391,7 +2449,7 @@ export function rankPoolOrders(
     /** Cut for the review-kind picks; defaults to the built-in shape. */
     review?: PoolSplitConfig
     consent?: TrainingConsent
-    /** Catalog-wide benchmark rows for the strong axis (see `strengthDetails`). */
+    /** Catalog-wide benchmark rows for the strong and value axes (see `strengthDetails`). */
     benchmarks?: BenchmarkUniverse
   } = {},
 ): PoolRankOrders {
@@ -2399,10 +2457,11 @@ export function rankPoolOrders(
   const defaultCfg = options.default ?? DEFAULT_POOL_SPLITS.default
   const reviewCfg = options.review ?? DEFAULT_POOL_SPLITS.review
   const { window } = poolWindows(models, leaderboard, defaultCfg, reviewCfg, options.consent, options.benchmarks)
-  const strength = strengthScores(window, options.benchmarks)
+  const detail = strengthDetails(window, options.benchmarks)
   const cheap = cheapestModels(window, window.length, poolRunCost)
-  const strong = strongestModels(window, window.length, (model) => strength.get(candidateKey(model)))
-  return { cheap, popular: [...window], strong, consentBlocked: blocked }
+  const strong = strongestModels(window, window.length, (model) => detail.scores.get(candidateKey(model)))
+  const value = valueModels(window, window.length, detail.scores, detail.groups)
+  return { cheap, popular: [...window], strong, value, consentBlocked: blocked }
 }
 
 // Catalog entries can exist and still be unusable in the current session:

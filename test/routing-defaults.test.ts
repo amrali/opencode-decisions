@@ -47,6 +47,7 @@ import {
   rankDefaultPool,
   strongestModels,
   strengthDetails,
+  valueModels,
   strengthScores,
   usageRanks,
 } from "../src/logic"
@@ -362,6 +363,81 @@ describe("cheapestModels / strongestModels", () => {
   })
 })
 
+describe("valueModels", () => {
+  const bench = (modelID: string, score: number, input: number, output: number) => ({
+    ...sizedModel(modelID, input, output, 1_000_000),
+    benchmarks: [{ name: "DeepSWE", version: "1.1", score }],
+  })
+
+  test("ranks strength per real cost and excludes models without benchmark evidence", () => {
+    const models = [
+      bench("balanced", 70, 0.1, 0.2),
+      bench("pricey", 90, 1, 2),
+      bench("cheap", 40, 0.05, 0.1),
+      sizedModel("unscored", 0, 0, 1_000_000),
+    ]
+    const detail = strengthDetails(models)
+    expect(valueModels(models, 3, detail.scores, detail.groups).map((m) => m.modelID)).toEqual([
+      "cheap",
+      "balanced",
+      "pricey",
+    ])
+  })
+
+  test("a zero real cost is infinite value, not an exclusion", () => {
+    const models = [bench("free", 50, 0, 0), bench("paid", 90, 1, 2), bench("third", 30, 0.5, 1)]
+    const detail = strengthDetails(models)
+    expect(valueModels(models, 2, detail.scores, detail.groups).map((m) => m.modelID)).toEqual([
+      "free",
+      "third",
+    ])
+  })
+
+  test("excludes a benchmarked model whose cost is unknown", () => {
+    const models = [bench("known", 60, 0.1, 0.2), bench("unknown", 90, 0.1, 0.2), bench("last", 30, 0.1, 0.2)]
+    const withUnknown = models.map((model) =>
+      model.modelID === "unknown" ? { ...model, inputCost: undefined, outputCost: undefined } : model,
+    )
+    const detail = strengthDetails(withUnknown)
+    expect(valueModels(withUnknown, 3, detail.scores, detail.groups).map((m) => m.modelID)).toEqual([
+      "known",
+      "last",
+    ])
+  })
+
+  test("ties break by usage rank then model id", () => {
+    const models = [
+      { ...bench("b", 50, 0.1, 0.2), usageRank: 2 },
+      { ...bench("a", 50, 0.1, 0.2), usageRank: 1 },
+      bench("c", 50, 0.1, 0.2),
+    ]
+    const detail = strengthDetails(models)
+    expect(valueModels(models, 3, detail.scores, detail.groups).map((m) => m.modelID)).toEqual([
+      "a",
+      "b",
+      "c",
+    ])
+  })
+
+  test("scores against a catalog-wide benchmark universe", () => {
+    const models = [bench("flash", 90, 0.1, 0.2), bench("peer", 60, 0.1, 0.2), bench("low", 30, 0.1, 0.2)]
+    const row = (score: number) => [{ name: "DeepSWE", version: "1.1", score }]
+    const universe = new Map<string, { name: string; version: string; score: number }[]>([
+      ["flash", row(90)],
+      ["peer", row(60)],
+      ["low", row(30)],
+      ["strong", row(100)],
+    ])
+    const detail = strengthDetails(models, universe)
+    expect(detail.groups.get("opencode/flash")).toBe(1)
+    expect(valueModels(models, 3, detail.scores, detail.groups).map((m) => m.modelID)).toEqual([
+      "flash",
+      "peer",
+      "low",
+    ])
+  })
+})
+
 describe("percentileRanks / strengthScores", () => {
   test("percentiles are 1 for the highest value and ties share their rank", () => {
     const models = [poolModel("a", 0, 10), poolModel("b", 0, 5), poolModel("c", 0, 5), poolModel("d", 0, 1)]
@@ -638,11 +714,12 @@ describe("parsePoolSplit", () => {
   })
 
   test("counts floor, clamp to the window, and 0 is valid", () => {
-    const parsed = parsePoolSplit({ topK: 3, cheap: 9, popular: 0, strong: 1.9 })
+    const parsed = parsePoolSplit({ topK: 3, cheap: 9, popular: 0, strong: 1.9, value: 2 })
     expect(parsed).toEqual({
       cheap: 3,
       popular: 0,
       strong: 1,
+      value: 2,
       topK: 3,
       minContext: DEFAULT_POOL.defaultMinContext,
     })
@@ -660,6 +737,7 @@ describe("parsePoolSplit", () => {
     expect(parsed.cheap).toBe(2)
     expect(parsed.popular).toBe(DEFAULT_POOL.reviewPopular)
     expect(parsed.strong).toBe(DEFAULT_POOL.reviewStrong)
+    expect(parsed.value).toBe(DEFAULT_POOL.reviewValue)
     expect(parsed.minContext).toBe(DEFAULT_POOL.reviewMinContext)
   })
 })
@@ -671,7 +749,7 @@ describe("poolShapeText", () => {
   })
 
   test("an empty cut says so", () => {
-    expect(poolShapeText(cut({ cheap: 0, popular: 0, strong: 0 }))).toBe("no picks")
+    expect(poolShapeText(cut({ cheap: 0, popular: 0, strong: 0, value: 0 }))).toBe("no picks")
   })
 })
 
@@ -681,7 +759,7 @@ describe("defaultPoolSplit with inlined cuts", () => {
 
   test("configured counts shape each split and keep them disjoint", () => {
     const split = defaultPoolSplit(models, board, {
-      default: cut({ cheap: 1, popular: 1, strong: 0, topK: 4, minContext: 0 }),
+      default: cut({ cheap: 1, popular: 1, strong: 0, value: 0, topK: 4, minContext: 0 }),
       review: cut({ cheap: 0, popular: 0, strong: 1, topK: 4, minContext: 0 }, "review"),
     })
     expect(split.review.map((m) => m.modelID)).toEqual(["strong2"])
@@ -692,7 +770,7 @@ describe("defaultPoolSplit with inlined cuts", () => {
 
   test("each split picks from its own topK window", () => {
     const split = defaultPoolSplit(models, board, {
-      default: cut({ topK: 4, cheap: 0, popular: 0, strong: 1, minContext: 0 }),
+      default: cut({ topK: 4, cheap: 0, popular: 0, strong: 1, value: 0, minContext: 0 }),
       review: cut({ topK: 2, cheap: 0, popular: 0, strong: 1, minContext: 0 }, "review"),
     })
     expect(split.review.map((m) => m.modelID)).toEqual(["popular"])
@@ -700,14 +778,14 @@ describe("defaultPoolSplit with inlined cuts", () => {
   })
 
   test("an inlined cut outside the built-in pair is independent", () => {
-    const own = cut({ cheap: 1, popular: 2, strong: 1, topK: 4, minContext: 0 })
+    const own = cut({ cheap: 1, popular: 2, strong: 1, value: 0, topK: 4, minContext: 0 })
     expect(poolCut(models, board, own).map((m) => m.modelID)).toEqual([
       "cheap",
       "popular",
       "strong",
       "strong2",
     ])
-    const strongOnly = cut({ cheap: 0, popular: 0, strong: 2, topK: 4, minContext: 0 })
+    const strongOnly = cut({ cheap: 0, popular: 0, strong: 2, value: 0, topK: 4, minContext: 0 })
     expect(poolCut(models, board, strongOnly).map((m) => m.modelID)).toEqual(["strong2", "strong"])
   })
 })
@@ -738,16 +816,10 @@ describe("defaultPoolSplit", () => {
   test("review takes two strong, the default kind takes cheap and popular", () => {
     const split = defaultPoolSplit(catalog, leaderboard)
     // The two strongest remaining by output price.
-    expect(split.review.map((m) => m.modelID)).toEqual([
-      "deepseek-v4-pro",
-      "deepseek-v4.1-flash",
-    ])
+    expect(split.review.map((m) => m.modelID)).toEqual(["deepseek-v4-pro", "deepseek-v4.1-flash"])
     // Cheapest by list price, then the next-highest usage. Muse Spark is a
     // `-contributor` model and stays out.
-    expect(split.default.map((m) => m.modelID)).toEqual([
-      "mimo-v2.6-flash",
-      "glm-5.3-flash",
-    ])
+    expect(split.default.map((m) => m.modelID)).toEqual(["mimo-v2.6-flash", "glm-5.3-flash"])
   })
 
   test("benchmark scores decide the strong slots, not output price", () => {
@@ -892,14 +964,34 @@ describe("defaultPoolSplit", () => {
     // the popular slot admits GLM-5.3-Flash, the best-ranked model review's
     // strength picks left in the window (DeepSeek's top-usage slot is review's
     // by output price here). GPT-6-Luna is next in usage and stays out.
-    expect(split.default.map((m) => m.modelID)).toEqual([
-      "mimo-v2.6-flash",
-      "glm-5.3-flash",
-    ])
-    expect(split.review.map((m) => m.modelID)).toEqual([
-      "deepseek-v4-pro",
-      "deepseek-v4.1-flash",
-    ])
+    expect(split.default.map((m) => m.modelID)).toEqual(["mimo-v2.6-flash", "glm-5.3-flash"])
+    expect(split.review.map((m) => m.modelID)).toEqual(["deepseek-v4-pro", "deepseek-v4.1-flash"])
+  })
+
+  test("an opted-in value slot is filled after cheap and popular", () => {
+    const bench = (modelID: string, score: number, input: number, output: number, usageRank: number) => ({
+      ...sizedModel(modelID, input, output, 1_000_000),
+      usageRank,
+      benchmarks: [{ name: "DeepSWE", version: "1.1", score }],
+    })
+    const models = [
+      bench("cheap", 10, 0.05, 0.1, 5),
+      bench("popular", 70, 0.2, 0.4, 1),
+      bench("value", 90, 0.15, 0.3, 3),
+      bench("pricey", 60, 1, 2, 2),
+    ]
+    const board = ["popular", "pricey", "value", "cheap"]
+    const cfg = cut({ cheap: 1, popular: 1, strong: 0, value: 1, topK: 4, minContext: 0 })
+    const picks = poolCut(models, board, cfg)
+    expect(picks.map((m) => m.modelID)).toEqual(["cheap", "popular", "value"])
+    expect(picks.map((m) => m.poolSlot)).toEqual(["cheap", "popular", "value"])
+
+    const split = defaultPoolSplit(models, board, {
+      default: cfg,
+      review: cut({ cheap: 0, popular: 0, strong: 0, value: 0, topK: 4, minContext: 0 }, "review"),
+    })
+    expect(split.default.map((m) => m.modelID)).toEqual(["cheap", "popular", "value"])
+    expect(split.review).toEqual([])
   })
 })
 

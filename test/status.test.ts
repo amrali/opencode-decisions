@@ -196,6 +196,7 @@ describe("rankingSection", () => {
     cheap: ["opencode/cheap", "opencode/fast", "opencode/strong"],
     popular: ["opencode/fast", "opencode/strong", "opencode/cheap"],
     strong: ["opencode/strong", "opencode/fast", "opencode/cheap"],
+    value: ["opencode/strong", "opencode/cheap", "opencode/fast"],
     routes: [
       { route: "Auto", review: false, models: ["opencode/cheap"] },
       { route: "Auto Review", review: true, models: ["opencode/strong", "opencode/fast"] },
@@ -211,13 +212,13 @@ describe("rankingSection", () => {
     const section = rankingSection(RANKING, false)!
     expect(section.title).toBe("pool ranking")
     expect(section.lines).toHaveLength(1)
-    expect(section.lines[0]!.text).toBe("3 models · cheap / popular / strong · press p to expand")
+    expect(section.lines[0]!.text).toBe("3 models · cheap / popular / strong / value · press p to expand")
   })
 
   test("collapsed counts consent-blocked models", () => {
     const section = rankingSection({ ...RANKING, consentBlocked: ["opencode/promo"] }, false)!
     expect(section.lines[0]!.text).toBe(
-      "3 models · cheap / popular / strong · 1 consent-blocked · press p to expand",
+      "3 models · cheap / popular / strong / value · 1 consent-blocked · press p to expand",
     )
   })
 
@@ -240,6 +241,10 @@ describe("rankingSection", () => {
       "1. opencode/strong (Auto Review*)",
       "2. opencode/fast (Auto Review*)",
       "3. opencode/cheap (Auto)",
+      "value:",
+      "1. opencode/strong (Auto Review*)",
+      "2. opencode/cheap (Auto)",
+      "3. opencode/fast (Auto Review*)",
     ])
   })
 
@@ -272,7 +277,7 @@ describe("rankingSection", () => {
 
   test("an empty ranking states the leaderboard state", () => {
     const section = rankingSection(
-      { source: "none", cheap: [], popular: [], strong: [], routes: [], consentBlocked: [] },
+      { source: "none", cheap: [], popular: [], strong: [], value: [], routes: [], consentBlocked: [] },
       false,
     )!
     expect(section.lines[0]!.text).toBe("0 models · leaderboard none")

@@ -40,7 +40,7 @@ export interface DecisionStatusPool {
   review: boolean
   /** Picker title (name plus aliases). Optional for older hosts. */
   name?: string
-  /** Console cut ("1 cheap + 1 popular + 1 strong of the top 18"),
+  /** Console cut ("1 cheap + 1 popular of the top 18", plus any opt-in slots),
    * present only for entries drawing the Console pool. */
   shape?: string
   enabled: boolean
@@ -81,10 +81,11 @@ export interface DecisionStatusAuth {
 
 /** The default cut's routing window ranked by each source axis, for the
  * status panel's expandable ranking. Each list is that window (the catalog
- * matched to the leaderboard, truncated to topK, context-floored, and minus
- * the review cut's picks) ordered by one axis: `cheap` by ascending real
+ * matched to the leaderboard, truncated to topK and context-floored, without
+ * subtracting other cuts' picks) ordered by one axis: `cheap` by ascending real
  * cost, `popular` by public leaderboard position, `strong` by the same
- * window-relative benchmark scores the default cut compares.
+ * window-relative benchmark scores the default cut compares, and `value` by
+ * that score divided by real cost (models without benchmark evidence omitted).
  * `consentBlocked` lists the models the window excludes because the Console
  * would refuse them under the workspace's training switches. `routes` lists,
  * per routing entry, the models that entry can route to, for the panel's
