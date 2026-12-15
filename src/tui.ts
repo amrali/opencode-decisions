@@ -267,6 +267,21 @@ export default {
         const item = screenEventItemOf(data)
         if (item) showScreenVerdict(item)
       },
+      entries: (data) => {
+        if (!Array.isArray(data?.refs)) return
+        try {
+          routeStore[1]?.((draft: DecisionRouteStore) => {
+            const refs: Record<string, string> = {}
+            for (const raw of data.refs) {
+              if (typeof raw !== "string") continue
+              const sep = raw.indexOf("|")
+              if (sep <= 0) continue
+              refs[raw.slice(0, sep)] = raw.slice(sep + 1)
+            }
+            draft.entryRefs = refs
+          })
+        } catch {}
+      },
       route: (data) => {
         const sid = typeof data?.sessionID === "string" ? data.sessionID : ""
         if (!sid) return
@@ -363,6 +378,22 @@ export default {
         if (status?.fault?.message) {
           recordAudit("config", status.fault)
           showConfigFault(status.fault.message)
+        }
+        // Replay the routing-entry registry too: a TUI that starts (or
+        // reconnects) after the server published `entries` would otherwise
+        // have no entryRefs for the footer fallback.
+        const refs = await decision?.entryRefs?.({})
+        if (Array.isArray(refs?.refs)) {
+          const parsed: Record<string, string> = {}
+          for (const raw of refs.refs) {
+            if (typeof raw !== "string") continue
+            const sep = raw.indexOf("|")
+            if (sep <= 0) continue
+            parsed[raw.slice(0, sep)] = raw.slice(sep + 1)
+          }
+          routeStore[1]?.((draft: DecisionRouteStore) => {
+            draft.entryRefs = parsed
+          })
         }
       } catch {}
     }

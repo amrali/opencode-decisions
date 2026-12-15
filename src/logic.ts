@@ -517,6 +517,56 @@ export function pseudoEntryOfRef<T extends PseudoEntry>(
   return entries.find((entry) => entry.providerID === ref?.providerID && entry.modelID === id) ?? null
 }
 
+/** Every registered pseudo ref: the legacy picker entries plus the per-provider
+ * shadow entries the router parks on. Keyed as `providerID/modelID` so a lookup
+ * can distinguish our `anthropic/auto` from a provider's real model named auto. */
+export interface RegisteredEntryRef extends PseudoEntry {
+  key: string
+  title: string
+}
+
+export function entryForRef(
+  index: ReadonlyMap<string, RegisteredEntryRef>,
+  ref: any,
+): RegisteredEntryRef | null {
+  const id = ref?.id ?? ref?.modelID
+  if (!ref?.providerID || !id) return null
+  return index.get(`${ref.providerID}/${id}`) ?? null
+}
+
+export function isEntryRef(index: ReadonlyMap<string, RegisteredEntryRef>, ref: any): boolean {
+  return entryForRef(index, ref) !== null
+}
+
+/** A shadow parking entry lives under a real provider, so its requests can be
+ * rewritten per call by experimental.model.resolve (same provider only).
+ * Legacy `opencode-decisions/*` entries cannot: their provider serves no real
+ * models. */
+export function isShadowRef(index: ReadonlyMap<string, RegisteredEntryRef>, ref: any): boolean {
+  const hit = entryForRef(index, ref)
+  return !!hit && hit.providerID !== AUTO_PROVIDER
+}
+
+/** The model id a parking entry registers under a real provider. The prefix
+ * keeps it out of the way of ids a provider already ships (`auto` exists as a
+ * real router model on some), so parking stays available everywhere; a
+ * collision on the prefixed id is still checked and skips registration. */
+export const SHADOW_ID_PREFIX = "decision-"
+export const shadowModelID = (entry: PseudoEntry): string => `${SHADOW_ID_PREFIX}${entry.modelID}`
+
+/** Structural shape of a shadow ref. Orphan shadows (an entry disabled or
+ * renamed after its overrides were registered, or a provider that never got
+ * its registration) are absent from the registry but still sit in the host
+ * catalog; destination paths must never route onto them. A provider's own
+ * model matching the prefix is lost to routing - far safer than parking a
+ * session on an unrecognized pseudo entry. */
+export const isShadowShaped = (providerID: unknown, modelID: unknown): boolean =>
+  typeof modelID === "string" &&
+  modelID.startsWith(SHADOW_ID_PREFIX) &&
+  typeof providerID === "string" &&
+  providerID !== "" &&
+  providerID !== AUTO_PROVIDER
+
 /** Candidates a routing entry may offer, minus every model another entry
  * already owns. Review routing is deliberately disjoint from the base auto
  * pool: a shared model must never be pickable from both entries. */
@@ -2780,19 +2830,24 @@ export function pinVariantDrift(current: any, pin: PinRecord | undefined | null)
 }
 
 /** The pin every plugin switch that LEAVES an auto entry records: where the
- * session now sits (`to`), the entry it left (`from`), and which entry armed
+ * session now sits (`to`), the ref it left (`from`), and which entry armed
  * the pick (`entry`). Shared by the pre-judge fail-safe and the wake-path exit
  * so the two shapes cannot drift - a switch that leaves no pin of its own
- * loses its provenance. */
+ * loses its provenance. `from` is the session's actual selection (a shadow
+ * registration when parked); it defaults to the entry's legacy ref so older
+ * call sites keep their shape - `pinMatches` compares `from` against the
+ * host row's `previous`, which names that selection. */
 export function entryExitPin(
   entry: { providerID: string; modelID: string },
   to: { providerID?: string; id?: string; modelID?: string; variant?: string },
+  from?: { providerID?: string; id?: string; modelID?: string; variant?: string },
 ): PinRecord {
   const modelID = to?.id ?? to?.modelID ?? ""
   const variant = typeof to?.variant === "string" && to.variant !== "default" ? to.variant : undefined
+  const fromID = from?.id ?? from?.modelID ?? entry.modelID
   return {
     to: { providerID: to?.providerID ?? "", id: modelID, ...(variant ? { variant } : {}) },
-    from: { providerID: entry.providerID, id: entry.modelID },
+    from: { providerID: from?.providerID ?? entry.providerID, id: fromID },
     entry: { providerID: entry.providerID, modelID: entry.modelID },
   }
 }
@@ -2816,10 +2871,15 @@ export function emergencyRealModel(
   pin?: { to?: any; from?: any } | null,
   allowed?: ReadonlySet<string>,
   enabledProviders?: ReadonlySet<string> | null,
+  pseudoKeys?: ReadonlySet<string>,
 ): { providerID: string; modelID: string; variant?: string } | undefined {
   const consider = (ref: any): { providerID: string; modelID: string; variant?: string } | undefined => {
     const modelID = ref?.id ?? ref?.modelID
     if (!ref?.providerID || !modelID || ref.providerID === pseudoProviderID) return undefined
+    // A parked shadow entry is a pseudo entry too, never an emergency target
+    // - registered or orphaned (see isShadowShaped).
+    if (pseudoKeys?.has(`${ref.providerID}/${modelID}`)) return undefined
+    if (isShadowShaped(ref.providerID, modelID)) return undefined
     if (enabledProviders && !enabledProviders.has(ref.providerID)) return undefined
     if (allowed && !allowed.has(candidateKey({ providerID: ref.providerID, modelID }))) return undefined
     const variant =
@@ -2847,11 +2907,12 @@ export function emergencyRealModel(
 export function routeDecision(
   last: { to: any; from: any } | undefined | null,
   pin: PinRecord | undefined | null,
-  baseKey: string,
+  base: string | ReadonlySet<string>,
 ): "go" | "rearm" | "stand" {
   if (!last) return "go"
   if (pinMatches(last, pin)) return "go"
-  return modelKeyOfRef(last.to) === baseKey ? "rearm" : "stand"
+  const key = modelKeyOfRef(last.to)
+  return (typeof base === "string" ? key === base : base.has(key)) ? "rearm" : "stand"
 }
 
 // ---------------------------------------------------------------------------
@@ -3152,8 +3213,9 @@ export function servedModelRef(
   current: { providerID: string; modelID: string; variant: string },
   cachedPick: { providerID: string; modelID: string; variant?: string } | undefined,
   onPinnedPick: boolean,
+  atEntry = false,
 ): { providerID: string; modelID: string; variant: string } {
-  if (onPinnedPick && cachedPick && cachedPick.providerID === current.providerID) {
+  if ((onPinnedPick || atEntry) && cachedPick && cachedPick.providerID === current.providerID) {
     return {
       providerID: cachedPick.providerID,
       modelID: cachedPick.modelID,
@@ -3418,6 +3480,15 @@ export interface RouteInput {
    * judge failures keep the last real pick instead of reverting to it.
    */
   autoEntry?: { providerID: string; modelID: string } | null
+  /** True when the session's selection is any registration of this entry,
+   * including a per-provider shadow entry the router parked on. */
+  atEntry?: boolean
+  /** Registered pseudo refs (legacy + shadows). Used to detect whether the
+   * served model is a runnable pick or a non-runnable entry. */
+  entryRefs?: ReadonlyMap<string, RegisteredEntryRef>
+  /** Base identities that re-arm routing: the entry's legacy + shadow refs,
+   * or the plain model key for a hand-picked base. */
+  baseKeys?: ReadonlySet<string>
   /** Use the review criteria: this turn is on the auto-review entry. */
   review?: boolean
   /** The active agent's stance. When set, `criteria` replaces the entry kind's
@@ -3453,6 +3524,11 @@ export interface RouteOutcome {
   rearm?: boolean
   switchTo?: { providerID: string; modelID: string; variant?: string } | undefined
   recordPin?: { to: any; from: any }
+  /** True when switchTo came from a judged answer. Fail-safe chain picks
+   * (judge failure, no options) leave it unset: they are unvalidated last
+   * resorts and keep the old rest-on-real-model behavior, including the
+   * switch fall-through. */
+  routed?: boolean
 }
 
 const routeStateWrap = (lead: string, scrubbed: string): string => `${lead}\n\n<user>\n${scrubbed}\n</user>`
@@ -3583,8 +3659,18 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       : { providerID: currentRef.providerID, modelID: currentRef.id, variant: currentRef.variant }
   const baseKey = candidateKey(base)
   const currentKey = modelKeyOfRef(currentRef)
-  // The auto loop is engaged only when this session's base IS the entry.
-  const autoMode = !!input.autoEntry && baseKey === candidateKey(input.autoEntry)
+  // The auto loop is engaged on any registration of the entry: the legacy
+  // picker pseudo-model or a per-provider shadow entry the router parked on.
+  const atEntry = input.atEntry === true
+  const servedIsEntry = input.entryRefs ? isEntryRef(input.entryRefs, currentRef) : false
+  const legacyAutoMode = !!input.autoEntry && baseKey === candidateKey(input.autoEntry)
+  // Riding the auto loop: any registration of the entry, including a parked
+  // shadow entry and a served (cached-pick) selection.
+  const autoMode = atEntry || servedIsEntry || legacyAutoMode
+  // A real served pick is runnable, so pair/model options may include a
+  // "stay" choice even while the selection rests on an entry.
+  const includeCurrent = input.entryRefs ? !servedIsEntry : !legacyAutoMode
+  const baseKeys = input.baseKeys ?? new Set([baseKey])
 
   const failToBase = (message: string): RouteOutcome => {
     const inherited = faults.length > 0 ? { apiFaults: [...faults] } : {}
@@ -3614,7 +3700,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     // Foreign (manual) pick: stand down until the user returns to base -
     // which re-arms auto and continues judging this prompt normally. The
     // adapter prints the re-arm notice once per stood-down pick.
-    if (modelKeyOfRef(last.to) === baseKey) {
+    if (baseKeys.has(modelKeyOfRef(last.to))) {
       logs.push(`[decision] route: back at ${baseKey} - auto re-enabled`)
       rearmed = true
     } else {
@@ -3661,7 +3747,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       currentLevels,
       sources,
       input.tier,
-      !autoMode,
+      includeCurrent,
     )
     options = built.options
     if (options.length === 0) return failToBase("[decision] route: no options could be built")
@@ -3676,7 +3762,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
       criteria: Object.fromEntries(options.map((o) => [o.key, o.criteria])),
     }
   } else {
-    options = buildModelOptions({ providerID: currentRef.providerID, modelID: currentRef.id }, config.candidates, input.tier, !autoMode)
+    options = buildModelOptions({ providerID: currentRef.providerID, modelID: currentRef.id }, config.candidates, input.tier, includeCurrent)
     lead = review
       ? "A user message in an OpenCode coding session is quoted below. The session is on the review routing entry; decide which model should run the assistant's review turn. The available models are listed in the question."
       : "A user message in an OpenCode coding session is quoted below. Decide which model should run the assistant's turn for it; the available models are listed in the question."
@@ -3753,6 +3839,7 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
   return finalize({
     switchTo: resolved.target,
     recordPin: { to: toRef(resolved.target), from: pinFromRef },
+    routed: true,
   })
 }
 
@@ -4711,7 +4798,15 @@ export function inlineScreenFailure(tool: string): boolean {
 // rows are not timeline-rendered. Accepted ambiguity: a MANUAL pick chosen
 // while the session rested at an entry has the same {picked, previous: entry}
 // shape as the plugin's grab and will also show that entry's marker.
-const pseudoLabelOf = (ref: any): string => {
+const pseudoLabelOf = (ref: any, index?: ReadonlyMap<string, RegisteredEntryRef>): string => {
+  if (index) {
+    const hit = entryForRef(index, ref)
+    if (hit) {
+      if (hit.key === "default") return "(auto)"
+      if (hit.key === "review") return "(auto-review)"
+      return `(${hit.key})`
+    }
+  }
   if (ref?.providerID !== AUTO_PROVIDER) return ""
   const id = ref?.id ?? ref?.modelID
   if (typeof id !== "string" || id === "") return ""
@@ -4723,18 +4818,20 @@ const pseudoLabelOf = (ref: any): string => {
 export function footerAutoLabel(
   current: { providerID: string; modelID: string; variant?: string } | undefined,
   lastSwitched: { model: { providerID: string; id: string; variant?: string }; previous?: { providerID: string; id: string; variant?: string } } | undefined,
+  entryRefs?: ReadonlyMap<string, RegisteredEntryRef>,
 ): string {
   if (!current) return ""
+  if (entryRefs && isEntryRef(entryRefs, current)) return pseudoLabelOf(current, entryRefs)
   if (current.providerID === AUTO_PROVIDER) {
     // Parked at an entry (Model.Ref via ui.model.current()); an entry with no
     // id is the legacy auto shape.
-    const parked = pseudoLabelOf(current)
+    const parked = pseudoLabelOf(current, entryRefs)
     if (parked) return parked
     return (current as any).id || (current as any).modelID ? "" : "(auto)"
   }
   // Last placement went entry -> real model (the plugin grab, or a manual
   // pick made from the resting state).
-  return pseudoLabelOf(lastSwitched?.previous)
+  return pseudoLabelOf(lastSwitched?.previous, entryRefs)
 }
 
 // ---------------------------------------------------------------------------

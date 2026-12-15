@@ -185,6 +185,8 @@ describe("rest on the routed pick", () => {
     const host = await boot()
 
     await host.firePrompt("fix the failing test")
+    // The judge is down here, so the pick is a fail-safe chain pick: it rests
+    // on the real model as before (only judged picks park on a shadow entry).
     expect(host.calls).toEqual([{ providerID: "munito", id: "cheap" }])
     expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
     expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
@@ -196,6 +198,119 @@ describe("rest on the routed pick", () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(host.calls).toHaveLength(1)
     expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+  })
+
+  test("a judged cross-provider pick parks on the provider's shadow entry", async () => {
+    // model.resolve cannot rewrite across providers, so a judged pick on
+    // another provider switches to that provider's own auto entry and the
+    // real pick is remembered for the resolve hook (also across restarts).
+    // The stub must answer setup's availability ping too: a fault there
+    // fails every later judged call closed. A fake CLI supplies the key.
+    const cliDir = mkdtempSync(join(tmpdir(), "decision-park-cli-"))
+    const cliBin = join(cliDir, "opencode")
+    writeFileSync(
+      cliBin,
+      `#!/bin/sh\nprintf '%s' '[{"integrationID":"opencode","active":true,"value":{"type":"key","key":"test-key"}}]'\n`,
+    )
+    chmodSync(cliBin, 0o755)
+    const savedBin = process.env.OPENCODE_BIN
+    const savedXdg = process.env.XDG_DATA_HOME
+    process.env.OPENCODE_BIN = cliBin
+    process.env.XDG_DATA_HOME = cliDir
+    ROUTE_PICK = "zeta/flagship#default"
+    try {
+      const host = await boot({
+        candidates: ["munito/cheap", "zeta/flagship"],
+        catalog: [
+          { providerID: "munito", id: "cheap", variants: [] },
+          { providerID: "zeta", id: "flagship", variants: [] },
+        ],
+      })
+      await host.firePrompt("big refactor")
+      expect(host.calls).toEqual([{ providerID: "zeta", id: "decision-auto" }])
+      expect(host.model()).toMatchObject({ providerID: "zeta", id: "decision-auto" })
+      expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({
+        providerID: "zeta",
+        modelID: "flagship",
+      })
+      expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
+        to: { providerID: "zeta", id: "decision-auto" },
+        entry: { providerID: "opencode-decisions", modelID: "auto" },
+      })
+
+      // The parked selection is rewritten to the remembered pick per request.
+      const resolveEvent: any = {
+        sessionID: SESSION,
+        kind: "primary",
+        model: { providerID: "zeta", id: "decision-auto" },
+      }
+      await host.fireResolve(resolveEvent)
+      expect(resolveEvent.model).toMatchObject({ providerID: "zeta", id: "flagship" })
+    } finally {
+      ROUTE_PICK = undefined
+      if (savedBin === undefined) delete process.env.OPENCODE_BIN
+      else process.env.OPENCODE_BIN = savedBin
+      if (savedXdg === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = savedXdg
+      rmSync(cliDir, { recursive: true, force: true })
+    }
+  })
+
+  test("a restart hydrates the parked pick from storage (no emergency move)", async () => {
+    // The prompt hook must read the persisted record before its fail-safe
+    // paths: a hydrated pick means the turn serves it and no switch happens,
+    // while a missing hydration would move the session to a last-resort model.
+    // The catalog lists the pick's provider so the shadow entry is actually
+    // registered and the parked-selection path (not a plain real-model
+    // session) is what runs.
+    const host = await boot({
+      catalog: [
+        { providerID: "munito", id: "cheap", variants: [] },
+        { providerID: "zeta", id: "flagship", variants: [] },
+      ],
+    })
+    host.store.set(`route-pick/${SESSION}`, {
+      providerID: "zeta",
+      modelID: "flagship",
+      entry: "default",
+    })
+    host.setModel({ providerID: "zeta", id: "decision-auto" })
+    host.store.set(`route-pin/${SESSION}`, {
+      to: { providerID: "zeta", id: "decision-auto" },
+      from: { providerID: "opencode-decisions", id: "auto" },
+      entry: { providerID: "opencode-decisions", modelID: "auto" },
+    })
+    await host.firePrompt("next turn")
+    expect(host.calls).toHaveLength(0)
+    expect(host.model()).toMatchObject({ providerID: "zeta", id: "decision-auto" })
+    expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({
+      providerID: "zeta",
+      modelID: "flagship",
+    })
+  })
+
+  test("a pick owned by another entry is not served to a parked selection", async () => {
+    // auto and auto-review can both park on the same provider: a remembered
+    // pick from one must never serve the other's selection.
+    const host = await boot({
+      catalog: [
+        { providerID: "munito", id: "cheap", variants: [] },
+        { providerID: "zeta", id: "flagship", variants: [] },
+      ],
+    })
+    host.store.set(`route-pick/${SESSION}`, {
+      providerID: "zeta",
+      modelID: "flagship",
+      entry: "review",
+    })
+    host.setModel({ providerID: "zeta", id: "decision-auto" })
+    const event: any = {
+      sessionID: SESSION,
+      kind: "primary",
+      model: { providerID: "zeta", id: "decision-auto" },
+    }
+    await host.fireResolve(event)
+    expect(event.model).toMatchObject({ providerID: "zeta", id: "decision-auto" })
   })
 
   test("the next prompt re-routes from the pinned pick without re-switching the same model", async () => {

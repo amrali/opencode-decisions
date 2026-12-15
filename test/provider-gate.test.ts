@@ -51,6 +51,7 @@ const modelRow = (providerID: string, id: string, input: number) => ({
 function makeHost(opts: HostOptions = {}) {
   const calls: Array<{ providerID: string; id: string; variant?: string }> = []
   const providerAdds: any[] = []
+  const storageMap = new Map<string, any>()
   let promptHook: ((event: any) => Promise<void>) | undefined
   let providerReads = 0
   const readProviders = (): any[] => {
@@ -79,9 +80,14 @@ function makeHost(opts: HostOptions = {}) {
     location: { directory: "/tmp/decision-provider-gate" },
     app: { version: "0.0.0-test" },
     storage: {
-      get: async () => undefined,
-      set: async () => {},
-      remove: async () => {},
+      store: new Map<string, any>(),
+      get: async (key: string) => (storageMap as Map<string, any>).get(key),
+      set: async (key: string, value: any) => {
+        ;(storageMap as Map<string, any>).set(key, value)
+      },
+      remove: async (key: string) => {
+        ;(storageMap as Map<string, any>).delete(key)
+      },
     },
     session: {
       hook: async (name: string, fn: any) => {
@@ -127,6 +133,7 @@ function makeHost(opts: HostOptions = {}) {
     ctx,
     calls,
     providerAdds,
+    store: storageMap,
     providerReads: () => providerReads,
     firePrompt: async (text: string) => {
       if (!promptHook) throw new Error("prompt hook was not registered")
@@ -202,7 +209,10 @@ describe("routing respects the host's enabled providers", () => {
     )
     await host.firePrompt("fix the failing test")
     expect(host.calls.length).toBeGreaterThan(0)
+    // Unvalidated fail-safe chain picks rest on the real model as before;
+    // only judged picks park on a shadow entry.
     expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "cheap" })
+    expect(host.store.get("route-pick/ses_gate")).toMatchObject({ providerID: "opencode", modelID: "cheap" })
   })
 
   test("a registry without the activation shape decides nothing (fail open)", async () => {

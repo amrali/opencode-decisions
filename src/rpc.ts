@@ -367,6 +367,17 @@ const methods = {
       additionalProperties: false,
     },
   },
+  /** Late-subscriber replay for the `entries` event: the registered routing
+   * refs as `providerID/modelID|key`, queryable whenever a TUI (re)connects. */
+  entryRefs: {
+    input: { type: "object", properties: {}, additionalProperties: false },
+    output: {
+      type: "object",
+      properties: { refs: { type: "array", items: STRING } },
+      required: ["refs"],
+      additionalProperties: false,
+    },
+  },
 }
 
 /** Events emitted by the server half. `screen` is the transcript-free UI
@@ -406,6 +417,18 @@ const events = {
         entry: STRING,
       },
       required: ["model"],
+      additionalProperties: false,
+    },
+  },
+  /** UI-only publication of every registered routing-entry ref (the legacy
+   * picker entries plus the per-provider shadow entries). Each item is
+   * `providerID/modelID|key`. Lets the TUI footer label a parked session
+   * without a route event (fresh start, wake). Re-sent on registry changes. */
+  entries: {
+    schema: {
+      type: "object",
+      properties: { refs: { type: "array", items: STRING } },
+      required: ["refs"],
       additionalProperties: false,
     },
   },
@@ -586,6 +609,10 @@ export const DECISION_RECENT_STORE_KEY = "decision-model-recent"
 // model-switched rows, which now only appear when routing changes provider.
 export interface DecisionRouteStore {
   sessions?: Record<string, { model: string; variant?: string; entry?: string }>
+  /** Registered routing-entry refs from the server's `entries` event, keyed
+   * `providerID/modelID` → entry key. Lets the footer label a parked session
+   * before any route event arrives. */
+  entryRefs?: Record<string, string>
 }
 
 export const DECISION_ROUTE_STORE_KEY = "decision-routed-model"
