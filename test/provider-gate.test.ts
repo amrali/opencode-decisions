@@ -209,9 +209,9 @@ describe("routing respects the host's enabled providers", () => {
     )
     await host.firePrompt("fix the failing test")
     expect(host.calls.length).toBeGreaterThan(0)
-    // Unvalidated fail-safe chain picks rest on the real model as before;
-    // only judged picks park on a shadow entry.
-    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "cheap" })
+    // Fail-safe chain picks park on the provider's shadow entry too; the
+    // concrete pick is served per request by model.resolve.
+    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "decision-auto", variant: "auto" })
     expect(host.store.get("route-pick/ses_gate")).toMatchObject({ providerID: "opencode", modelID: "cheap" })
   })
 
@@ -219,7 +219,7 @@ describe("routing respects the host's enabled providers", () => {
     const host = await setup(makeHost({ providerList: [{ id: "munito" }] }))
     await host.firePrompt("fix the failing test")
     expect(host.calls.length).toBeGreaterThan(0)
-    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "cheap" })
+    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "decision-auto", variant: "auto" })
   })
 
   test("the pool filters before dedupe, so a denied cheap plan cannot hide a served one", async () => {
@@ -236,7 +236,7 @@ describe("routing respects the host's enabled providers", () => {
     )
     await host.firePrompt("fix the failing test")
     expect(host.calls.length).toBeGreaterThan(0)
-    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "cheap" })
+    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "decision-triage", variant: "auto" })
   })
 
   test("a provider registered after setup is honoured on the next prompt", async () => {
@@ -253,7 +253,7 @@ describe("routing respects the host's enabled providers", () => {
     )
     await host.firePrompt("fix the failing test")
     expect(host.calls.length).toBeGreaterThan(0)
-    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "cheap" })
+    expect(host.calls[0]).toMatchObject({ providerID: "opencode", id: "decision-auto", variant: "auto" })
   })
 
   test("an unreadable registry keeps the last decidable gate", async () => {

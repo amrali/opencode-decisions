@@ -197,19 +197,24 @@ describe("rest on the routed pick", () => {
     const host = await boot()
 
     await host.firePrompt("fix the failing test")
-    // The judge is down here, so the pick is a fail-safe chain pick: it rests
-    // on the real model as before (only judged picks park on a shadow entry).
-    expect(host.calls).toEqual([{ providerID: "munito", id: "cheap" }])
-    expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+    // The judge is down here, so the pick is a fail-safe chain pick: it parks
+    // on the provider's shadow entry too, never on the concrete model.
+    expect(host.calls).toEqual([{ providerID: "munito", id: "decision-auto", variant: "auto" }])
+    expect(host.model()).toMatchObject({ providerID: "munito", id: "decision-auto", variant: "auto" })
+    expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({
+      providerID: "munito",
+      modelID: "cheap",
+      entry: "default",
+    })
     expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
-      to: { providerID: "munito", id: "cheap" },
+      to: { providerID: "munito", id: "decision-auto", variant: "auto" },
       entry: { providerID: "opencode-decisions", modelID: "auto" },
     })
 
     // session.idle no longer pulls the session back to the pseudo entry.
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(host.calls).toHaveLength(1)
-    expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+    expect(host.model()).toMatchObject({ providerID: "munito", id: "decision-auto" })
   })
 
   test("a judged cross-provider pick parks on the provider's shadow entry", async () => {
@@ -309,6 +314,40 @@ describe("rest on the routed pick", () => {
     })
   })
 
+  test("a host reset to the legacy entry re-parks on the remembered pick's shadow", async () => {
+    // An agent switch or restart applies the agent's configured model and
+    // resets the selection to the legacy entry. The remembered pick still
+    // belongs to this entry by key: the visible selection returns to the
+    // pick provider's shadow, never the concrete pick.
+    const host = await boot({
+      catalog: [
+        { providerID: "munito", id: "cheap", variants: [] },
+        { providerID: "zeta", id: "flagship", variants: [] },
+      ],
+    })
+    host.store.set(`route-pick/${SESSION}`, {
+      providerID: "zeta",
+      modelID: "flagship",
+      entry: "default",
+    })
+    host.setModel(AUTO)
+    await host.firePrompt("continue")
+    expect(host.calls).toEqual([{ providerID: "zeta", id: "decision-auto", variant: "auto" }])
+    expect(host.model()).toMatchObject({ providerID: "zeta", id: "decision-auto", variant: "auto" })
+    expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({
+      providerID: "zeta",
+      modelID: "flagship",
+    })
+    const event: any = {
+      sessionID: SESSION,
+      kind: "primary",
+      model: { providerID: "zeta", id: "decision-auto", variant: "auto" },
+    }
+    await host.fireResolve(event)
+    expect(event.model).toMatchObject({ providerID: "zeta", id: "flagship" })
+    expect(event.model.variant).not.toBe("auto")
+  })
+
   test("a pick owned by another entry is not served to a parked selection", async () => {
     // auto and auto-review can both park on the same provider: a remembered
     // pick from one must never serve the other's selection.
@@ -337,12 +376,12 @@ describe("rest on the routed pick", () => {
     const host = await boot()
 
     await host.firePrompt("first prompt")
-    expect(host.model().id).toBe("cheap")
+    expect(host.model().id).toBe("decision-auto")
     const before = host.calls.length
 
     await host.firePrompt("second prompt")
     expect(host.calls).toHaveLength(before)
-    expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+    expect(host.model()).toMatchObject({ providerID: "munito", id: "decision-auto" })
   })
 
   test("the resolve hook applies a same-provider pick without a switchModel row", async () => {
@@ -350,7 +389,7 @@ describe("rest on the routed pick", () => {
     expect(host.hasHook("experimental.model.resolve")).toBe(true)
 
     await host.firePrompt("first prompt")
-    expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+    expect(host.model()).toMatchObject({ providerID: "munito", id: "decision-auto" })
     const before = host.calls.length
 
     // Pin a different model in the same provider as owned by this plugin, then
@@ -674,10 +713,14 @@ describe("rest on the routed pick", () => {
     })
     host.store.set("route-pool/opencode-decisions/auto", ["munito/cheap"])
     await host.fireCompaction({ sessionID: SESSION, messages: [] })
-    expect(host.model()).toMatchObject({ providerID: "munito", id: "cheap" })
+    expect(host.model()).toMatchObject({ providerID: "munito", id: "decision-auto", variant: "auto" })
     expect(host.store.get(`route-pin/${SESSION}`)).toMatchObject({
-      to: { providerID: "munito", id: "cheap" },
+      to: { providerID: "munito", id: "decision-auto", variant: "auto" },
       entry: { providerID: "opencode-decisions", modelID: "auto" },
+    })
+    expect(host.store.get(`route-pick/${SESSION}`)).toMatchObject({
+      providerID: "munito",
+      modelID: "cheap",
     })
   })
 

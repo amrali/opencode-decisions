@@ -2702,6 +2702,12 @@ export default Plugin.define({
     // Set when the host accepts the resolve hook. Same-provider picks skip
     // switchModel only on hosts that can apply them without a session change.
     let resolveHookActive = false
+    // Assigned inside the routing block; the wake path (registered later)
+    // uses the same shadow-parking helper.
+    let parkShadowEntry: (
+      entry: ParsedRouteEntry,
+      target: { providerID: string; modelID: string; variant?: string },
+    ) => Promise<{ providerID: string; modelID: string; variant?: string } | null> = async () => null
     // Routing shares HOST_PROVIDER_GATE with decision models: both read the
     // same allowlist the host applies to normal models.
     // A kind's built-in cut comes from that kind's built-in entry, so inlining
@@ -3785,6 +3791,24 @@ export default Plugin.define({
         await refreshListIndex()
         emitEntryRefs()
       }
+      // The visible selection for a routed provider is its shadow entry, never
+      // the concrete pick: the concrete target is applied per request by
+      // model.resolve. Without the resolve hook or a registrable shadow the
+      // caller falls back to switching to the concrete model.
+      const parkShadowTarget = async (
+        entry: ParsedRouteEntry,
+        target: { providerID: string; modelID: string; variant?: string },
+      ): Promise<{ providerID: string; modelID: string; variant?: string } | null> => {
+        if (!resolveHookActive) return null
+        const providerID = target.providerID
+        if (!providerID || providerID === AUTO_PROVIDER || !providerEnabled(providerID)) return null
+        const shadowID = shadowModelID(entry)
+        const shadowKey = `${providerID}/${shadowID}`
+        if (!registeredEntryRefs.has(shadowKey)) await ensureShadowEntries([providerID], entry)
+        if (!registeredEntryRefs.has(shadowKey)) return null
+        return { providerID, modelID: shadowID, variant: AUTO_EFFORT_VARIANT }
+      }
+      parkShadowEntry = parkShadowTarget
       if (routeEntries.length > 0) {
         const providers = new Set<string>()
         for (const entry of routeEntries) {
@@ -4161,6 +4185,45 @@ export default Plugin.define({
           // pick recorded by another entry of the same provider must not
           // shape the served ref, the cache-warm check or the stay option.
           const cachedPickRaw = routePickCache.get(String(event.sessionID))
+          // An agent switch or restart resets the selection to the legacy
+          // entry while the remembered pick remains on a provider shadow. The
+          // pick still belongs to this entry by key; re-park on its provider's
+          // shadow rather than treating it as foreign and falling through to
+          // a concrete model in the visible picker.
+          if (
+            atAutoEntry &&
+            entrySelection &&
+            cachedPickRaw &&
+            cachedPickRaw.providerID !== currentRef.providerID &&
+            (!cachedPickRaw.entry || cachedPickRaw.entry === entrySelection.key)
+          ) {
+            const parkTarget = await parkShadowTarget(entrySelection, cachedPickRaw)
+            if (parkTarget) {
+              const previousRef = { ...currentRef }
+              try {
+                await (ctx as any).session.switchModel({
+                  sessionID: event.sessionID,
+                  model: {
+                    providerID: parkTarget.providerID,
+                    id: parkTarget.modelID,
+                    ...(parkTarget.variant ? { variant: parkTarget.variant } : {}),
+                  },
+                })
+                currentRef.providerID = parkTarget.providerID
+                currentRef.modelID = parkTarget.modelID
+                currentRef.variant = parkTarget.variant ?? "default"
+                model = { providerID: currentRef.providerID, id: currentRef.modelID, variant: currentRef.variant }
+                pin = {
+                  to: toRef(parkTarget),
+                  from: toRef(previousRef),
+                  entry: { providerID: entrySelection.providerID, modelID: entrySelection.modelID },
+                }
+                try {
+                  await (ctx as any).storage.set(`route-pin/${String(event.sessionID)}`, pin)
+                } catch {}
+              } catch {}
+            }
+          }
           const ownedPick =
             cachedPickRaw &&
             cachedPickRaw.providerID === currentRef.providerID &&
@@ -4366,26 +4429,45 @@ export default Plugin.define({
               entryPseudoKeys(),
             )
             if (emergency) {
+              const previousSelection = { providerID: model.providerID, id: model.id }
+              const shadow = await parkShadowEntry(entry, emergency)
+              const target = shadow ?? {
+                providerID: emergency.providerID,
+                modelID: emergency.modelID,
+                ...(emergency.variant ? { variant: emergency.variant } : {}),
+              }
               try {
                 await (ctx as any).session.switchModel({
                   sessionID: event.sessionID,
                   model: {
-                    providerID: emergency.providerID,
-                    id: emergency.modelID,
-                    ...(emergency.variant ? { variant: emergency.variant } : {}),
+                    providerID: target.providerID,
+                    id: target.modelID,
+                    ...(target.variant ? { variant: target.variant } : {}),
                   },
                 })
                 parkedEntry = false
                 // routeTurn judges from the platform the turn now actually
                 // dispatches on; recordPin bookkeeping follows currentRef.
-                currentRef.providerID = emergency.providerID
-                currentRef.modelID = emergency.modelID
-                currentRef.variant = emergency.variant ?? "default"
+                currentRef.providerID = target.providerID
+                currentRef.modelID = target.modelID
+                currentRef.variant = target.variant ?? "default"
+                if (shadow) {
+                  await rememberPick(String(event.sessionID), {
+                    providerID: emergency.providerID,
+                    modelID: emergency.modelID,
+                    ...(emergency.variant ? { variant: emergency.variant } : {}),
+                    ...(entry.key ? { entry: entry.key } : {}),
+                  })
+                  pin = {
+                    to: toRef(target),
+                    from: previousSelection,
+                    entry: { providerID: entry.providerID, modelID: entry.modelID },
+                  }
+                } else {
+                  pin = entryExitPin(entry, currentRef, previousSelection)
+                }
                 try {
-                  await (ctx as any).storage.set(
-                    `route-pin/${String(event.sessionID)}`,
-                    entryExitPin(entry, currentRef, { providerID: model.providerID, id: model.id }),
-                  )
+                  await (ctx as any).storage.set(`route-pin/${String(event.sessionID)}`, pin)
                 } catch {}
               } catch {}
             }
@@ -4688,32 +4770,24 @@ export default Plugin.define({
               (engaged || currentRef.variant === AUTO_EFFORT_VARIANT) &&
               outcome.switchTo.providerID === currentRef.providerID &&
               (!isEntryRef(registeredEntryRefs, currentRef) || isShadowRef(registeredEntryRefs, currentRef))
-            // A provider change parks on that provider's shadow entry instead
-            // of the real model, so later picks on that provider need no
-            // switch; the real pick is applied per request by resolve.
+            // A routed target for an engaged route session always parks on
+            // that provider's shadow entry instead of the concrete model -
+            // judged picks, configured fallbacks, emergency/last-used targets
+            // and fail-safe candidates alike - so the visible selection never
+            // becomes a specific model; the real pick is applied per request
+            // by resolve.
             if (
-              resolveHookActive &&
               engaged &&
               entry &&
-              outcome.routed === true &&
               outcome.switchTo.providerID !== currentRef.providerID &&
               !isEntryRef(registeredEntryRefs, outcome.switchTo)
             ) {
-              const shadowID = shadowModelID(entry)
-              const shadowKey = `${outcome.switchTo.providerID}/${shadowID}`
-              if (!registeredEntryRefs.has(shadowKey)) await ensureShadowEntries([outcome.switchTo.providerID], entry)
-              if (registeredEntryRefs.has(shadowKey)) {
+              const parkedSelection = await parkShadowTarget(entry, outcome.switchTo)
+              if (parkedSelection) {
                 parkPick = outcome.switchTo
-                // The resting model is unchanged; only its effort becomes the
-                // virtual auto level. The switch row already exists, so this
-                // adds no transcript row. parkPick keeps the concrete level.
-                outcome.switchTo = {
-                  providerID: outcome.switchTo.providerID,
-                  modelID: shadowID,
-                  variant: AUTO_EFFORT_VARIANT,
-                }
+                outcome.switchTo = parkedSelection
                 outcome.recordPin = {
-                  to: toRef(outcome.switchTo),
+                  to: toRef(parkedSelection),
                   from: toRef(currentRef),
                   entry: { providerID: entry.providerID, modelID: entry.modelID },
                 }
@@ -4735,17 +4809,30 @@ export default Plugin.define({
               // registered it for switching). Never leave an auto-entry turn on
               // the dead pseudo-model: fall through the remaining usable
               // candidates before giving up.
-              const targets: Array<{ providerID: string; modelID: string; variant?: string }> = [
-                outcome.switchTo,
-              ]
+              const targets: Array<{
+                target: { providerID: string; modelID: string; variant?: string }
+                pick?: { providerID: string; modelID: string; variant?: string }
+              }> = [{ target: outcome.switchTo, pick: parkPick }]
               if (atAutoEntry) {
-                const chosen = `${outcome.switchTo.providerID}/${outcome.switchTo.modelID}`
+                const seen = new Set([`${outcome.switchTo.providerID}/${outcome.switchTo.modelID}`])
                 for (const candidate of usableCandidates) {
-                  if (candidateKey(candidate) === chosen) continue
-                  targets.push({ providerID: candidate.providerID, modelID: candidate.modelID })
+                  const parked = entry ? await parkShadowTarget(entry, candidate) : null
+                  const target = parked ?? {
+                    providerID: candidate.providerID,
+                    modelID: candidate.modelID,
+                  }
+                  const key = `${target.providerID}/${target.modelID}`
+                  if (seen.has(key)) continue
+                  seen.add(key)
+                  targets.push({
+                    target,
+                    ...(parked
+                      ? { pick: { providerID: candidate.providerID, modelID: candidate.modelID } }
+                      : {}),
+                  })
                 }
               }
-              for (const target of targets) {
+              for (const { target, pick } of targets) {
                 try {
                   const targetIsEntry = isEntryRef(registeredEntryRefs, {
                     providerID: target.providerID,
@@ -4771,7 +4858,7 @@ export default Plugin.define({
                     )
                     outcome.switchTo = target
                     outcome.recordPin = { to: toRef(target), from: toRef(currentRef) }
-                    parkPick = undefined
+                    parkPick = pick
                   }
                   applied = true
                   break
@@ -6743,6 +6830,37 @@ export default Plugin.define({
         const ownerOk =
           !selectionEntry?.key || !wakePick?.entry || wakePick.entry === selectionEntry.key
         if (resolveHookActive && wakePick?.providerID === model.providerID && ownerOk) return true
+        // The selection was reset to the legacy entry (or another provider's
+        // shadow) while the remembered pick belongs to this entry: re-park on
+        // the pick provider's shadow without dropping it or showing a
+        // concrete model.
+        if (resolveHookActive && wakePick && ownerOk) {
+          const parkTarget = await parkShadowEntry(entry, wakePick)
+          if (parkTarget) {
+            let switched = false
+            try {
+              await (ctx as any).session.switchModel({
+                sessionID,
+                model: {
+                  providerID: parkTarget.providerID,
+                  id: parkTarget.modelID,
+                  ...(parkTarget.variant ? { variant: parkTarget.variant } : {}),
+                },
+              })
+              switched = true
+            } catch {}
+            if (switched) {
+              try {
+                await (ctx as any).storage.set(`route-pin/${String(sessionID)}`, {
+                  to: toRef(parkTarget),
+                  from: { providerID: model.providerID, id: model.id ?? model.modelID },
+                  entry: { providerID: entry.providerID, modelID: entry.modelID },
+                })
+              } catch {}
+              return true
+            }
+          }
+        }
         let wakePin: any
         try {
           wakePin = await (ctx as any).storage.get(`route-pin/${String(sessionID)}`)
@@ -6756,29 +6874,49 @@ export default Plugin.define({
           entryPseudoKeys(),
         )
         if (!emergency) return false
+        const shadow = await parkShadowEntry(entry, emergency)
+        const target = shadow ?? {
+          providerID: emergency.providerID,
+          modelID: emergency.modelID,
+          ...(emergency.variant ? { variant: emergency.variant } : {}),
+        }
         await (ctx as any).session.switchModel({
           sessionID,
           model: {
-            providerID: emergency.providerID,
-            id: emergency.modelID,
-            ...(emergency.variant ? { variant: emergency.variant } : {}),
+            providerID: target.providerID,
+            id: target.modelID,
+            ...(target.variant ? { variant: target.variant } : {}),
           },
         })
         // Record the exit exactly like every other plugin switch: the pin is
         // the ownership record the prompt hook and resolve hook read on the
         // next turn. `from` is the session's actual selection (a shadow
         // registration when parked) so pinMatches matches the host row.
-        // The stale pick is dropped with it: it belonged to the entry that
-        // was just abandoned.
+        // A concrete emergency target abandons the stale pick; a parked
+        // shadow keeps it, or records the emergency target as the pick.
         try {
-          await (ctx as any).storage.set(
-            `route-pin/${String(sessionID)}`,
-            entryExitPin(entry, emergency, { providerID: model.providerID, id: model.id ?? model.modelID }),
-          )
+          if (shadow) {
+            await rememberPick(String(sessionID), {
+              providerID: emergency.providerID,
+              modelID: emergency.modelID,
+              ...(emergency.variant ? { variant: emergency.variant } : {}),
+              ...(entry.key ? { entry: entry.key } : {}),
+            })
+            await (ctx as any).storage.set(`route-pin/${String(sessionID)}`, {
+              to: toRef(target),
+              from: { providerID: model.providerID, id: model.id ?? model.modelID },
+              entry: { providerID: entry.providerID, modelID: entry.modelID },
+            })
+          } else {
+            await (ctx as any).storage.set(
+              `route-pin/${String(sessionID)}`,
+              entryExitPin(entry, emergency, { providerID: model.providerID, id: model.id ?? model.modelID }),
+            )
+            await forgetPick(String(sessionID))
+          }
         } catch {}
-        await forgetPick(String(sessionID))
         console.log(
-          `[decision] wake: ${sessionID} left the ${entry.modelID} entry (${emergency.providerID}/${emergency.modelID}) before a posted turn`,
+          `[decision] wake: ${sessionID} left the ${entry.modelID} entry (${target.providerID}/${target.modelID}) before a posted turn`,
         )
         return true
       } catch {

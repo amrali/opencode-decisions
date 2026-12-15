@@ -81,7 +81,12 @@ function makeHost(opts: {
       context: async () => [],
       switchModel: async (input: any) => {
         attempts.push({ ...input.model })
-        if (opts.rejectSwitchTo && input.model.id === opts.rejectSwitchTo) {
+        const reject =
+          opts.rejectSwitchTo &&
+          (opts.rejectSwitchTo.includes("/")
+            ? `${input.model.providerID}/${input.model.id}` === opts.rejectSwitchTo
+            : input.model.id === opts.rejectSwitchTo)
+        if (reject) {
           throw new Error("model not registered for switching yet")
         }
         calls.push({ ...input.model })
@@ -153,7 +158,7 @@ describe("auto-entry routing right after boot", () => {
     // Without the boot-lag wait the catalog was empty, every candidate was
     // dropped, and no switch happened - the turn ran on the closed-port entry.
     expect(host.calls.length).toBeGreaterThan(0)
-    expect(host.calls[0]).toMatchObject({ providerID: "munito", id: "cheap" })
+    expect(host.calls[0]).toMatchObject({ providerID: "munito", id: "decision-auto", variant: "auto" })
     expect(host.listCalls()).toBeGreaterThan(1)
   })
 
@@ -180,29 +185,39 @@ describe("auto-entry routing right after boot", () => {
     await host.firePrompt("second prompt")
     expect(host.calls.length).toBeGreaterThan(before)
     // The poisoned-cache bug kept "smart" null forever, so the last-resort
-    // path would have retried the disabled "cheap" instead.
-    expect(host.calls[host.calls.length - 1]).toMatchObject({ providerID: "munito", id: "smart" })
+    // path would have retried the disabled "cheap" instead. The visible pick
+    // stays on the provider's shadow entry; the pick itself is served by
+    // model.resolve.
+    expect(host.calls[host.calls.length - 1]).toMatchObject({
+      providerID: "munito",
+      id: "decision-auto",
+      variant: "auto",
+    })
   }, 15_000)
 
   test("a rejected switch falls through to the next usable candidate", async () => {
     const host = await setup(
       makeHost({
         catalogAfterMs: 0,
-        candidates: ["munito/cheap", "munito/smart"],
+        candidates: ["munito/cheap", "zeta/smart"],
         catalog: [
           { providerID: "munito", id: "cheap", variants: [] },
-          { providerID: "munito", id: "smart", variants: [] },
+          { providerID: "zeta", id: "smart", variants: [] },
         ],
-        rejectSwitchTo: "cheap",
+        rejectSwitchTo: "munito/decision-auto",
       }),
     )
 
     await host.firePrompt("first prompt")
 
     // The judge is unreachable, so the first candidate is the last resort;
-    // when the host refuses it, the session must not stay on the auto entry.
-    expect(host.attempts.map((a) => a.id)).toEqual(["cheap", "smart"])
-    expect(host.calls.map((c) => c.id)).toEqual(["smart"])
+    // when the host refuses its provider shadow, fall through to the next
+    // candidate's shadow rather than leaving the session on the auto entry.
+    expect(host.attempts.map((a) => `${a.providerID}/${a.id}`)).toEqual([
+      "munito/decision-auto",
+      "zeta/decision-auto",
+    ])
+    expect(host.calls).toEqual([{ providerID: "zeta", id: "decision-auto", variant: "auto" }])
   })
 
   test("registers auto and auto-review as distinct picker models", async () => {
@@ -267,7 +282,9 @@ describe("auto-entry routing right after boot", () => {
 
     await host.firePrompt("review the change")
 
-    expect(host.calls).toEqual([{ providerID: "review", id: "deep" }])
+    expect(host.calls).toEqual([
+      { providerID: "review", id: "decision-auto-review", variant: "auto" },
+    ])
   })
 
   test("without poolDisjoint a shared candidate still routes the review turn", async () => {
@@ -292,7 +309,9 @@ describe("auto-entry routing right after boot", () => {
 
     await host.firePrompt("review the change")
 
-    expect(host.calls).toEqual([{ providerID: "munito", id: "cheap" }])
+    expect(host.calls).toEqual([
+      { providerID: "munito", id: "decision-auto-review", variant: "auto" },
+    ])
   })
 
   test("the generated review pool excludes models marked deprecated by the catalog", async () => {

@@ -32,7 +32,9 @@
 //    with "pool pick: <slot>" rows, and real catalog prices either way
 //  - the plugin's restore contract is live: route-pool/<entry> is
 //    persisted with exactly the pool the prompt built, and every apply
-//    switch targets a member of that pool
+//    switch either parks on the provider's decision-auto shadow (whose
+//    remembered pick must be a member of that pool) or targets a pool
+//    member directly
 //
 // What is NOT pinned: which model the judge picks. A live judgment is not
 // a fixture. Go-plan allowance text is likewise not pinned: that table
@@ -301,7 +303,14 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
       expect(offered.some((key) => key.includes("opencode-decisions/"))).toBe(false)
       for (const sw of host.switchCalls) {
         expect(sw.providerID).not.toBe("opencode-decisions")
-        expect(DOCKED).toContain(`${sw.providerID}/${sw.id}`)
+        if (sw.id === "decision-auto") {
+          expect(sw.variant).toBe("auto")
+          const pick = await host.kv.get("route-pick/ses_live")
+          expect(pick?.providerID).toBe(sw.providerID)
+          expect(DOCKED).toContain(`${pick?.providerID}/${pick?.modelID}`)
+        } else {
+          expect(DOCKED).toContain(`${sw.providerID}/${sw.id}`)
+        }
       }
     } finally {
       host.restore()
@@ -312,8 +321,9 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
   // them by the live public data, tags its picks, the judged state carries
   // slot rows (and Go-plan facts when the background allowance table has
   // landed), and route-pool/<entry> is persisted with exactly the pool the
-  // prompt used. Every apply switch must be a member of that pool, which
-  // is the restore contract this plugin ships today.
+  // prompt used. Every apply switch either parks on the provider's shadow
+  // (whose remembered pick must be a member of that pool) or targets a
+  // member of that pool directly.
   test("the Go pool is built live; slot rows and the persisted pool ride", async () => {
     const host = makeHost({ provider: "opencode-go", routes: { default: { pool: true } } }, POOL_CATALOG)
     try {
@@ -333,7 +343,14 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
       expect(body.state).toContain("/Mtok, out")
       for (const sw of host.switchCalls) {
         expect(sw.providerID).not.toBe("opencode-decisions")
-        expect(persisted).toContain(`${sw.providerID}/${sw.id}`)
+        if (sw.id === "decision-auto") {
+          expect(sw.variant).toBe("auto")
+          const pick = await host.kv.get("route-pick/ses_live")
+          expect(pick?.providerID).toBe(sw.providerID)
+          expect(persisted).toContain(`${pick?.providerID}/${pick?.modelID}`)
+        } else {
+          expect(persisted).toContain(`${sw.providerID}/${sw.id}`)
+        }
       }
     } finally {
       host.restore()
@@ -350,10 +367,12 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
   //  - stand-down (manual): the transcript's newest real model-switched row
   //    is a foreign pick, so auto stands down, no judged call runs, and the
   //    judged state carries no options
-  // Every switch these paths apply targets a member of the persisted pool,
-  // and any (model, level) pair it applies is a pair the judged question
-  // itself offered ("all effort levels" per pick, and no "#none" toggle or
-  // auto-entry key anywhere).
+  // Every switch these paths apply either parks on the provider's shadow
+  // (whose remembered pick must be a member of the persisted pool) or
+  // targets a member of the persisted pool directly, and any (model, level)
+  // pair it applies is a pair the judged question itself offered ("all
+  // effort levels" per pick, and no "#none" toggle or auto-entry key
+  // anywhere).
   test("covers switch, keep and manual stand-down over the built pool", async () => {
     const captured: string[] = []
     const origLog = console.log
@@ -390,14 +409,27 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
           expect(persisted.length).toBeGreaterThan(0)
           for (const call of switched) {
             expect(call.providerID).not.toBe("opencode-decisions")
-            expect(persisted).toContain(`${call.providerID}/${call.id}`)
+            if (call.id === "decision-auto") {
+              expect(call.variant).toBe("auto")
+              const pick = await host.kv.get("route-pick/ses_live")
+              expect(pick?.providerID).toBe(call.providerID)
+              expect(persisted).toContain(`${pick?.providerID}/${pick?.modelID}`)
+            } else {
+              expect(persisted).toContain(`${call.providerID}/${call.id}`)
+            }
           }
           if (pickLog) {
             // an applied pair is a listed pair of the switched model
             for (const call of switched) {
-              const row = POOL_CATALOG.find((c) => c.id === call.id)
+              const effective =
+                call.id === "decision-auto"
+                  ? await host.kv.get("route-pick/ses_live")
+                  : { providerID: call.providerID, modelID: call.id, variant: call.variant }
+              const row = POOL_CATALOG.find((c) => c.id === effective?.modelID)
               expect(row).toBeDefined()
-              expect(row!.variants.length > 0 ? row!.variants : ["default"]).toContain(call.variant ?? "default")
+              expect(row!.variants.length > 0 ? row!.variants : ["default"]).toContain(
+                effective?.variant ?? "default",
+              )
             }
           }
         }
@@ -420,11 +452,17 @@ describe.skipIf(!RUN)("live routing: real System One endpoint", () => {
         const persisted = await keep.kv.get("route-pool/opencode-decisions/auto")
         for (const call of keep.switchCalls) {
           expect(call.providerID).not.toBe("opencode-decisions")
-          expect(persisted).toContain(`${call.providerID}/${call.id}`)
-          // The fail-safe's own last-resort switch is a plain model switch
-          // (no variant, or the canonical "default" spelling), never a
-          // judged pair pick.
-          expect(call.variant === undefined || call.variant === "default").toBe(true)
+          if (call.id === "decision-auto") {
+            expect(call.variant).toBe("auto")
+            const pick = await keep.kv.get("route-pick/ses_live")
+            expect(pick?.providerID).toBe(call.providerID)
+            expect(persisted).toContain(`${pick?.providerID}/${pick?.modelID}`)
+          } else {
+            expect(persisted).toContain(`${call.providerID}/${call.id}`)
+            // A direct fail-safe switch is a plain model switch (no variant,
+            // or the canonical "default" spelling), never a judged pair pick.
+            expect(call.variant === undefined || call.variant === "default").toBe(true)
+          }
         }
       } finally {
         keep.restore()

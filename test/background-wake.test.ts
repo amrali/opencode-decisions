@@ -136,8 +136,14 @@ describe("routed wake without an idle resting reset", () => {
   test("a compaction wake on the entry still steps off before the summarizer runs", async () => {
     const { host } = await setup(makeHost(true))
     await host.fireCompaction()
-    expect(host.calls).toEqual([{ providerID: "opencode", id: "cheap" }])
-    expect(host.current()).toMatchObject(REAL)
+    expect(host.calls).toEqual([
+      { providerID: "opencode", id: "decision-auto", variant: "auto" },
+    ])
+    expect(host.current()).toMatchObject({
+      providerID: "opencode",
+      id: "decision-auto",
+      variant: "auto",
+    })
   })
 
   test("a session already resting on a real pick is left alone by the wake path", async () => {
