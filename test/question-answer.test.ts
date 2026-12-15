@@ -9,7 +9,7 @@ import {
   questionAnswerState,
   resolveQuestionAnswers,
 } from "../src/logic"
-import { runQuestionAnswer } from "../src/question-answer"
+import { questionToolResult, runQuestionAnswer } from "../src/question-answer"
 
 const input = (questions: any[]) => ({ questions })
 const choice = (label: string, probabilities: Record<string, number>) => ({ type: "choice", choice: label, probabilities })
@@ -421,5 +421,26 @@ describe("runQuestionAnswer", () => {
     }
     expect((await runQuestionAnswer(ask, "s", d)).kind).toBe("delegate")
     expect(surfaced).toBe("jev: aborted")
+  })
+})
+
+describe("questionToolResult", () => {
+  test("adapts flat labels to the host's { answers: string[][] } shape", () => {
+    const prompts = [
+      { question: "Which header?" },
+      { question: "Which option?" },
+    ]
+    expect(questionToolResult(prompts, ["Short", "B"])).toEqual({
+      output: { answers: [["Short"], ["B"]] },
+      content:
+        'User has answered your questions: "Which header?"="Short", "Which option?"="B". You can now continue with the user\'s answers in mind.',
+      metadata: { answers: [["Short"], ["B"]] },
+    })
+  })
+
+  test("an unmatched prompt renders as Unanswered instead of dropping a row", () => {
+    const result = questionToolResult([{ question: "First?" }, { question: "Which?" }], ["A"])
+    expect(result.output.answers).toEqual([["A"], []])
+    expect(result.content).toContain('"Which?"="Unanswered"')
   })
 })

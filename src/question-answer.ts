@@ -32,6 +32,30 @@ export type QuestionAnswerOutcome =
   | { kind: "answered"; output: string[] }
   | { kind: "delegate"; reason: string }
 
+/** The host's question tool declares `{ answers: string[][] }` as its output,
+ * one label list per prompt, and its TUI snapshot reads `metadata.answers`.
+ * A flat label array fails the host's output-schema validation. */
+export function questionToolResult(
+  questions: unknown,
+  labels: string[],
+): { output: { answers: string[][] }; content: string; metadata: { answers: string[][] } } {
+  const prompts = Array.isArray(questions) ? questions : []
+  const answers: string[][] = Array.from({ length: Math.max(labels.length, prompts.length) }, (_, i) => {
+    const label = labels[i]
+    return label === undefined ? [] : [label]
+  })
+  const rendered = prompts.map((prompt: any, i: number) => {
+    const answer = answers[i]
+    const value = answer && answer.length > 0 ? answer.join(", ") : "Unanswered"
+    return `"${prompt?.question ?? `Question ${i + 1}`}"="${value}"`
+  })
+  return {
+    output: { answers },
+    content: `User has answered your questions: ${rendered.join(", ")}. You can now continue with the user's answers in mind.`,
+    metadata: { answers },
+  }
+}
+
 /** Settle on abort even when the judge ignores its signal. A late result or
  * rejection after abort is discarded, so no cache write or state mutation from
  * it can affect the answer. */

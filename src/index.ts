@@ -76,7 +76,7 @@ import {
   oversizedRequest,
 } from "./compaction"
 import { runFind } from "./find"
-import { runQuestionAnswer } from "./question-answer"
+import { questionToolResult, runQuestionAnswer } from "./question-answer"
 import { readStoreDbCredential, storeDbCandidates } from "./store-db"
 import {
   routableEffortLevels,
@@ -5861,7 +5861,7 @@ export default Plugin.define({
             }, toolCtx?.signal)
             if (outcome.kind === "answered") {
               console.log(`[jev] autoAnswers: answered ${outcome.output.length} question(s)`)
-              return { output: outcome.output }
+              return questionToolResult((input as any)?.questions, outcome.output)
             }
             if (outcome.reason === "aborted") throw new Error("jev: autoAnswers aborted")
             console.log(`[jev] autoAnswers: ${outcome.reason} - handing back to you`)
