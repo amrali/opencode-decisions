@@ -3,6 +3,7 @@ import {
   catalogModelFacts,
   catalogProviderIDs,
   catalogSnapshot,
+  CATALOG_SNAPSHOT_VERSION,
   costMultiplierFactor,
   parseModelsDevMultipliers,
   cheapestModels,
@@ -41,6 +42,9 @@ import {
   parseTokenCost,
   parseTrainingConsent,
   poolAlias,
+  poolAliasVersion,
+  poolExactAlias,
+  poolExactAliases,
   providerCanonicalMap,
   providerCatalogBase,
   resolveCatalogCanonical,
@@ -157,13 +161,18 @@ describe("parseModelBenchmarks", () => {
 })
 
 describe("mergeCatalogBenchmarks", () => {
-  test("a release's missing benchmarks fall back to older releases of the same model", () => {
+  test("dated releases keep separate benchmark cards", () => {
     const catalog = {
       models: {
         "deepseek/deepseek-v4.1-flash-1017": {
           id: "deepseek/deepseek-v4.1-flash-1017",
           release_date: "2026-10-17",
           benchmarks: [{ name: "GPQA Diamond", score: 88 }],
+        },
+        "deepseek/deepseek-v4.1-flash-1214": {
+          id: "deepseek/deepseek-v4.1-flash-1214",
+          release_date: "2026-12-14",
+          benchmarks: [{ name: "Terminal-Bench", version: "4.1", score: 61.1 }],
         },
         "deepseek/deepseek-v4.1-flash": {
           id: "deepseek/deepseek-v4.1-flash",
@@ -180,8 +189,12 @@ describe("mergeCatalogBenchmarks", () => {
       },
     }
     const merged = mergeCatalogBenchmarks(catalog)
+    expect(merged.get("deepseek-v4.1-flash-1017")).toEqual([{ name: "GPQA Diamond", score: 88 }])
+    expect(merged.get("deepseek-v4.1-flash-1214")).toEqual([
+      { name: "Terminal-Bench", version: "4.1", score: 61.1 },
+    ])
     expect(merged.get("deepseek-v4.1-flash")).toEqual([
-      { name: "GPQA Diamond", score: 88 },
+      { name: "GPQA Diamond", score: 90.9 },
       { name: "DeepSWE", version: "1.1", score: 74.2 },
     ])
     expect(merged.get("deepseek-v4-pro")).toEqual([{ name: "BrowseComp", score: 83.4 }])
@@ -191,14 +204,14 @@ describe("mergeCatalogBenchmarks", () => {
     const rows = (name: string) => [{ name, score: 50 }]
     const catalog = {
       models: {
-        // Same model, two cards: last_updated (2026-06) ranks it over the
-        // January release_date card, so its benchmark is supplied first.
-        "acme/glide-0601": { id: "acme/glide-0601", last_updated: "2026-06-01", benchmarks: rows("FromB") },
-        "acme/glide-0101": { id: "acme/glide-0101", release_date: "2026-01-01", benchmarks: rows("FromA") },
+        // Same exact model, two cards: last_updated (2026-06) ranks it over
+        // the January release_date card, so its benchmark is supplied first.
+        "acme/glide-0601": { id: "acme/glide", last_updated: "2026-06-01", benchmarks: rows("FromB") },
+        "acme/glide-0101": { id: "acme/glide", release_date: "2026-01-01", benchmarks: rows("FromA") },
         // An unparseable last_updated must not shadow release_date (2026-03)
         // with date 0: the March card still outranks the January one.
-        "acme/drift-0301": { id: "acme/drift-0301", release_date: "2026-03-01", last_updated: "not a date", benchmarks: rows("FromX") },
-        "acme/drift-0101": { id: "acme/drift-0101", release_date: "2026-01-01", benchmarks: rows("FromY") },
+        "acme/drift-0301": { id: "acme/drift", release_date: "2026-03-01", last_updated: "not a date", benchmarks: rows("FromX") },
+        "acme/drift-0101": { id: "acme/drift", release_date: "2026-01-01", benchmarks: rows("FromY") },
       },
     }
     const merged = mergeCatalogBenchmarks(catalog)
@@ -303,15 +316,31 @@ describe("rankDefaultPool", () => {
     ])
   })
 
-  test("dated build rows fold into the model they were built from", () => {
+  test("dated build rows stay distinct from base and other dated builds", () => {
     const flash = poolModel("deepseek-v4.1-flash", 0.3, 1.2)
     const board = ["deepseek-v4.1-flash-1017-op", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash"]
+    // An explicitly dated row never matches an undated model: only the base
+    // row does. Once taken, the model does not occupy another slot.
     expect(rankDefaultPool([flash], board).map((m) => m.modelID)).toEqual(["deepseek-v4.1-flash"])
-    // Once taken, a model does not occupy another slot from a later row.
     const other = poolModel("glm-5.3-flash", 0.15, 0.5)
     expect(
       rankDefaultPool([flash, other], [...board, "glm-5.3-flash"]).map((m) => m.modelID),
     ).toEqual(["deepseek-v4.1-flash", "glm-5.3-flash"])
+
+    const current = {
+      providerID: "opencode-go",
+      modelID: "deepseek-v4.1-flash",
+      canonicalID: "deepseek/deepseek-v4.1-flash-1214",
+      inputCost: 0.15,
+      outputCost: 0.6,
+    }
+    // A missing dated version matches nothing instead of borrowing the newest
+    // build's window slot.
+    expect(
+      rankDefaultPool([current, other], ["deepseek-v4.1-flash-1017", "glm-5.3-flash"]).map(
+        (m) => m.modelID,
+      ),
+    ).toEqual(["glm-5.3-flash"])
   })
 
   test("a spelling neither id nor canonical id agrees on stays unmatched", () => {
@@ -327,6 +356,30 @@ describe("rankDefaultPool", () => {
   test("a provider segment in a model id folds into its bare name", () => {
     const routed = { providerID: "openrouter", modelID: "deepseek/deepseek-v4.1-flash" }
     expect(rankDefaultPool([routed], ["deepseek-v4.1-flash"])).toEqual([routed])
+  })
+
+  test("an undated leaderboard row goes to the newest dated build, not the oldest", () => {
+    const old = {
+      providerID: "console-munito-eu",
+      modelID: "deepseek-ai/deepseek-v4.1-flash-1017",
+      canonicalID: "deepseek/deepseek-v4.1-flash-1017",
+      inputCost: 0.75,
+      outputCost: 1.6,
+    }
+    const current = {
+      providerID: "opencode-go",
+      modelID: "deepseek-v4.1-flash",
+      canonicalID: "deepseek/deepseek-v4.1-flash-1214",
+      inputCost: 0.15,
+      outputCost: 0.6,
+    }
+    expect(rankDefaultPool([old, current], ["deepseek-v4.1-flash"]).map((m) => m.modelID)).toEqual([
+      "deepseek-v4.1-flash",
+    ])
+    // An explicitly dated leaderboard row still selects that exact build.
+    expect(rankDefaultPool([old, current], ["deepseek-v4.1-flash-1017"]).map((m) => m.modelID)).toEqual([
+      "deepseek-ai/deepseek-v4.1-flash-1017",
+    ])
   })
 })
 
@@ -405,7 +458,7 @@ describe("cross-provider catalog identities", () => {
     ).toBe("other/model")
   })
 
-  test("console-munito-eu bridges to the shared Go dedupe key and prefers the Go row", () => {
+  test("console-munito-eu resolves 1017 distinct from the 1214 Go model", () => {
     const profileCatalog = {
       providers: {
         "munito-eu": {
@@ -429,9 +482,12 @@ describe("cross-provider catalog identities", () => {
     const goID = "deepseek/deepseek-v4.1-flash-1214"
     expect(consoleID).toBe("deepseek/deepseek-v4.1-flash-1017")
     expect(poolDedupeKey("console-munito-eu", "deepseek-ai/deepseek-v4.1-flash-1017", consoleID)).toBe(
-      "canonical:deepseek-v4.1-flash",
+      "canonical:deepseek/deepseek-v4.1-flash-1017",
     )
     expect(poolDedupeKey("opencode-go", "deepseek-v4.1-flash", goID)).toBe(
+      "canonical:deepseek/deepseek-v4.1-flash-1214",
+    )
+    expect(poolDedupeKey("opencode-go", "deepseek-v4.1-flash", goID)).not.toBe(
       poolDedupeKey("console-munito-eu", "deepseek-ai/deepseek-v4.1-flash-1017", consoleID),
     )
     // Without a canonical id the two spellings stay distinct candidates.
@@ -1589,13 +1645,40 @@ describe("pool size and cost helpers", () => {
   test("poolAlias folds a provider segment but not a different spelling", () => {
     expect(poolAlias("OpenRouter/DeepSeek-V4.1-Flash-1017")).toBe("deepseek-v4.1-flash")
     expect(poolAlias("deepseek-v4p1-flash")).toBe("deepseek-v4p1-flash")
+    expect(poolExactAlias("OpenRouter/DeepSeek-V4.1-Flash-1017")).toBe("deepseek-v4.1-flash-1017")
+    expect(poolAliasVersion("deepseek-v4.1-flash-1017-op")).toEqual({
+      alias: "deepseek-v4.1-flash",
+      version: 1017,
+    })
+    expect(
+      poolExactAliases({
+        modelID: "deepseek-v4.1-flash",
+        canonicalID: "deepseek/deepseek-v4.1-flash-1214",
+      }),
+    ).toEqual(["deepseek-v4.1-flash-1214", "deepseek-v4.1-flash"])
+  })
+
+  test("strengthDetails resolves dated models to their own exact benchmark cards", () => {
+    const old = { providerID: "console-munito-eu", modelID: "old", canonicalID: "lab/m-1017" }
+    const current = { providerID: "opencode-go", modelID: "current", canonicalID: "lab/m-1214" }
+    const universe = new Map([
+      ["m-1017", [{ name: "g1", score: 20 }]],
+      ["m-1214", [{ name: "g1", score: 90 }]],
+    ])
+    const details = strengthDetails([old, current], universe)
+    expect(details.groups.get("console-munito-eu/old")).toBe(1)
+    expect(details.groups.get("opencode-go/current")).toBe(1)
+    expect(details.scores.get("opencode-go/current")!).toBeGreaterThan(
+      details.scores.get("console-munito-eu/old")!,
+    )
   })
 
   test("the snapshot parser reads nested scores, identities and providers", () => {
     const stored = {
       at: new Date().toISOString(),
+      version: CATALOG_SNAPSHOT_VERSION,
       scores: {
-        "deepseek-v4.1-flash": [{ name: "swe-bench", score: 80 }],
+        "deepseek-v4.1-flash-1017": [{ name: "swe-bench", score: 80 }],
         "glm-5.3-flash": [{ name: "swe-bench", version: 2, score: 50 }],
       },
       identity: { "deepseek/deepseek-flash": "deepseek/deepseek-v4.1-flash-1017" },
@@ -1603,12 +1686,13 @@ describe("pool size and cost helpers", () => {
     }
     const snapshot = catalogSnapshot(stored)
     expect(snapshot).toBeDefined()
-    expect(snapshot?.scores.get("deepseek-v4.1-flash")).toEqual([{ name: "swe-bench", score: 80 }])
+    expect(snapshot?.scores.get("deepseek-v4.1-flash-1017")).toEqual([{ name: "swe-bench", score: 80 }])
     expect(snapshot?.identity.get("deepseek/deepseek-flash")).toBe("deepseek/deepseek-v4.1-flash-1017")
     expect([...(snapshot?.providers ?? [])].sort()).toEqual(["deepseek", "openrouter"])
     // A snapshot written before cross-provider pooling lacks the catalog fields;
     // it must be treated as stale rather than silently disabling identities.
     expect(catalogSnapshot({ at: stored.at, scores: stored.scores })).toBeUndefined()
+    expect(catalogSnapshot({ ...stored, version: 1 })).toBeUndefined()
   })
 
   test("ranking keeps every provider serving the same leaderboard model", () => {

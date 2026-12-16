@@ -186,6 +186,7 @@ import {
   parseCatalogIdentity,
   catalogProviderIDs,
   catalogSnapshot,
+  CATALOG_SNAPSHOT_VERSION,
   costMultiplierFactor,
   parseModelsDevMultipliers,
   type CatalogSnapshot,
@@ -251,7 +252,9 @@ import {
   parseLeaderboardPages,
   mergeCatalogBenchmarks,
   parseTokenCost,
-  poolAlias,
+  leaderboardRowMatches,
+  poolExactAlias,
+  poolExactAliases,
   usageRanks,
   DEFAULT_POOL,
   refKey,
@@ -1522,12 +1525,12 @@ const LEADERBOARD_URL = "https://opencode.ai/data/index.json"
 const LEADERBOARD_SNAPSHOT_KEY = "decision-leaderboard"
 let LEADERBOARD: string[] = []
 /** Measured token prices ("Token cost") and cache-hit shares ("Cache ratio")
- * from the same body, aliased the same way. */
+ * from the same body, keyed by exact model name. */
 let LEADERBOARD_TOKEN_COSTS = new Map<string, TokenCost>()
 let LEADERBOARD_CACHE = new Map<string, number>()
-/** Public top-models position (1-based) keyed by `poolAlias`. */
+/** Public top-models position (1-based) keyed by exact model name. */
 let LEADERBOARD_RANKS = new Map<string, number>()
-/** Per-model page URL keyed by `poolAlias`, used to fetch the benchmark
+/** Per-model page URL keyed by exact model name, used to fetch the benchmark
  * list from the model's own page. */
 let LEADERBOARD_PAGES = new Map<string, string>()
 let LEADERBOARD_SOURCE: "live" | "snapshot" | "none" | undefined = undefined
@@ -1535,16 +1538,15 @@ let LEADERBOARD_INFLIGHT: Promise<void> | undefined = undefined
 
 function aliasIndex<T>(entries: Record<string, T>): Map<string, T> {
   const index = new Map<string, T>()
-  for (const [id, value] of Object.entries(entries)) index.set(poolAlias(id), value)
+  for (const [id, value] of Object.entries(entries)) index.set(poolExactAlias(id), value)
   return index
 }
 
-/** Page URLs keyed by `poolAlias`, first leaderboard row winning: the base row
- * outranks its dated builds and both share one alias. */
+/** Page URLs keyed by exact model name, first leaderboard row winning. */
 function pageIndex(pages: Record<string, string>): Map<string, string> {
   const index = new Map<string, string>()
   for (const [id, page] of Object.entries(pages)) {
-    const key = poolAlias(id)
+    const key = poolExactAlias(id)
     if (!index.has(key)) index.set(key, page)
   }
   return index
@@ -1995,6 +1997,7 @@ async function loadBenchmarks(ctx: any): Promise<void> {
       try {
         await (ctx as any).storage?.set?.(BENCHMARK_SNAPSHOT_KEY, {
           at: new Date().toISOString(),
+          version: CATALOG_SNAPSHOT_VERSION,
           scores,
           identity: Object.fromEntries(identity),
           providers: [...providers],
@@ -2087,6 +2090,7 @@ function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> 
   // key the first plan used so a sibling without a canonical id still collapses
   // onto it instead of becoming a second, expensive candidate.
   const consoleKeys = new Map<string, string>()
+  const raw: PoolModel[] = []
   for (const info of models) {
     const providerID = typeof info?.providerID === "string" ? info.providerID : ""
     if (!providerID || providerID === AUTO_PROVIDER) continue
@@ -2123,21 +2127,10 @@ function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> 
         `[decision] route: console provider ${key} has no catalog identity under "${base}" - keeping it as its own candidate`,
       )
     }
-    const alias = canonicalID ? poolAlias(canonicalID) : poolAlias(modelID)
-    const aliases = canonicalID ? [alias, poolAlias(modelID)] : [alias]
-
-    // The public measured prices describe Console traffic. A provider outside
-    // the stats catalog is user configured: its own price wins, even when the
-    // catalog is empty (first prompt or a failed fetch).
-    const statsPriced = isConsoleProviderID(providerID) || CATALOG_PROVIDERS.has(providerID)
-    const tokenCost = statsPriced ? LEADERBOARD_TOKEN_COSTS.get(alias) : undefined
-    const cache = statsPriced ? LEADERBOARD_CACHE.get(alias) : undefined
-    const rank =
-      LEADERBOARD_RANKS.get(alias) ??
-      aliases.map((item) => LEADERBOARD_RANKS.get(item)).find((value) => value !== undefined)
-    const benchmarks =
-      BENCHMARK_SCORES.get(alias) ??
-      aliases.map((item) => BENCHMARK_SCORES.get(item)).find((value) => value !== undefined)
+    const exactAliases = poolExactAliases({ modelID, canonicalID })
+    const benchmarks = exactAliases
+      .map((item) => BENCHMARK_SCORES.get(item))
+      .find((value) => value !== undefined)
     const next: PoolModel = {
       providerID,
       modelID,
@@ -2146,27 +2139,46 @@ function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> 
       outputCost: modelCost(info, "output"),
       cacheReadCost: modelCacheCost(info),
       contextTokens,
-      tokenInputCost: tokenCost?.input,
-      tokenOutputCost: tokenCost?.output,
-      tokenCachedInputCost: tokenCost?.cachedInput,
-      cacheRatio: cache,
-      usageRank: rank,
       benchmarks,
       ...goAllowanceFacts(providerID, modelID),
       pricingFactor: costMultiplierFactor(MODELS_DEV_MULTIPLIERS.get(`${providerID}/${modelID}`)),
     }
-    // Collapse one canonical model served by several providers (and the two
-    // Console plans before identities are known) by cheapest run cost. Without
-    // a canonical id, only Console plan ids are interchangeable; a user's
+    raw.push(next)
+  }
+
+  // The selected leaderboard row supplies the measured prices, cache mix and
+  // usage rank, so two dated builds never share a family row's stats.
+  const rowByModel = new Map<string, string>()
+  for (const { row, model } of leaderboardRowMatches(raw, LEADERBOARD)) {
+    const modelKey = candidateKey(model)
+    if (!rowByModel.has(modelKey)) rowByModel.set(modelKey, row)
+  }
+  for (const model of raw) {
+    const statsPriced = isConsoleProviderID(model.providerID) || CATALOG_PROVIDERS.has(model.providerID)
+    const row = rowByModel.get(candidateKey(model))
+    if (!statsPriced || !row) continue
+    const statsKey = poolExactAlias(row)
+    const tokenCost = LEADERBOARD_TOKEN_COSTS.get(statsKey)
+    model.tokenInputCost = tokenCost?.input
+    model.tokenOutputCost = tokenCost?.output
+    model.tokenCachedInputCost = tokenCost?.cachedInput
+    model.cacheRatio = LEADERBOARD_CACHE.get(statsKey)
+    model.usageRank = LEADERBOARD_RANKS.get(statsKey)
+  }
+
+  for (const model of raw) {
+    // Collapse one exact canonical model served by several providers (and the
+    // two Console plans before identities are known) by cheapest run cost.
+    // Without a canonical id, Console plan ids are interchangeable; a user's
     // `coder` on two providers stays two candidates.
-    let dedupeKey = poolDedupeKey(providerID, modelID, canonicalID)
-    if (isConsoleProviderID(providerID)) {
-      const siblingKey = consoleKeys.get(modelID)
+    let dedupeKey = poolDedupeKey(model.providerID, model.modelID, model.canonicalID)
+    if (isConsoleProviderID(model.providerID)) {
+      const siblingKey = consoleKeys.get(model.modelID)
       if (siblingKey) dedupeKey = siblingKey
-      else consoleKeys.set(modelID, dedupeKey)
+      else consoleKeys.set(model.modelID, dedupeKey)
     }
     const prior = byID.get(dedupeKey)
-    byID.set(dedupeKey, prior ? cheaperPoolModel(prior, next) : next)
+    byID.set(dedupeKey, prior ? cheaperPoolModel(prior, model) : model)
   }
   return [...byID.values()]
 }
@@ -4868,11 +4880,17 @@ export default Plugin.define({
                     CATALOG_IDENTITY,
                     PROVIDER_CANONICAL,
                   )
-                  const aliases = canonicalID
-                    ? [poolAlias(canonicalID), poolAlias(modelID)]
-                    : [poolAlias(modelID)]
+                  const exactAliases = poolExactAliases({ modelID, canonicalID })
+                  const rowByModel = new Map<string, string>()
+                  for (const match of leaderboardRowMatches(routingPool(), LEADERBOARD)) {
+                    const modelKey = candidateKey(match.model)
+                    if (!rowByModel.has(modelKey)) rowByModel.set(modelKey, match.row)
+                  }
+                  const row = rowByModel.get(candidateKey({ providerID, modelID }))
+                  const statsKey = row ? poolExactAlias(row) : undefined
                   const lookup = <T>(index: Map<string, T>): T | undefined =>
-                    aliases.map((item) => index.get(item)).find((value) => value !== undefined)
+                    (statsKey !== undefined ? index.get(statsKey) : undefined) ??
+                    exactAliases.map((item) => index.get(item)).find((value) => value !== undefined)
                   const statsPriced =
                     isConsoleProviderID(providerID) || CATALOG_PROVIDERS.has(providerID)
                   const poolSlot = poolSlotOf.get(candidateKey({ providerID, modelID }))
@@ -4882,7 +4900,9 @@ export default Plugin.define({
                     cacheRatio: statsPriced ? lookup(LEADERBOARD_CACHE) : undefined,
                     ...goAllowanceFacts(providerID, modelID),
                     usageRank: lookup(LEADERBOARD_RANKS),
-                    benchmarks: lookup(BENCHMARK_SCORES),
+                    benchmarks: exactAliases
+                      .map((item) => BENCHMARK_SCORES.get(item))
+                      .find((value) => value !== undefined),
                   }
                 } catch {
                   return undefined

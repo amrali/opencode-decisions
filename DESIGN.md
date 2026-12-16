@@ -166,9 +166,11 @@ pin storage). Rationale worth remembering when extending it:
   collapse by canonical identity (or by model id for Console plans before
   identities are known) to the provider with the lower cache-adjusted run
   cost (the same model is often cheaper on `opencode-go`), ranked by the
-  public leaderboard, truncated to the top 18. Leaderboard ids are matched
-  structurally: `-free`, dated build (`-1017`, `-1017-op`) and provider
-  (`openrouter/…`) suffixes fold into the bare model name. The canonical
+  public leaderboard, truncated to the top 18. Canonical identity is exact:
+  dated builds (`-1017`, `-1214`) are distinct canonical models and never
+  collapse together. Leaderboard ids are matched structurally: `-free` and
+  provider (`openrouter/…`) suffixes fold, while an undated row goes to the
+  newest dated build in its family and a dated row selects that build. The canonical
   identity comes from the Console registry when present, otherwise from the
   `providers.<id>.models.<model>.canonical_model_id` section of the same
   models.opencode.ai catalog already fetched for benchmarks; OpenCode's
@@ -225,9 +227,9 @@ pin storage). Rationale worth remembering when extending it:
   catalog model reporting that view, clipped to +/-2.5 and mapped through the
   normal CDF; the reported views are averaged and thin coverage is shrunk
   toward the neutral 0.5. A model with no core evidence scores below every
-  measured model. Cards folding to the same alias (dated builds of one model)
-  are merged newest first: the newest release supplies a benchmark it reports,
-  and older releases fill the ones it omits. When no core view is usable the axis falls back to the
+  measured model. Benchmark cards are keyed by exact model name, keeping
+  dated builds distinct; only duplicate cards for one exact name merge newest
+  first. When no core view is usable the axis falls back to the
   original within-group percentile mean, and when no group is usable at all
   to the measured output price and then the list price. Usage is the tie-break. On the
   2026-11-03 eligible window this puts `deepseek-v4.1-flash`,

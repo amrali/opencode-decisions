@@ -1117,7 +1117,7 @@ export interface BenchmarkScore {
   score: number
 }
 
-/** Catalog-wide benchmark rows keyed by `poolAlias`, the strong axis's
+/** Catalog-wide benchmark rows keyed by `poolExactAlias`, the strong axis's
  * reference population (see `strengthDetails`). */
 export type BenchmarkUniverse = ReadonlyMap<string, readonly BenchmarkScore[]>
 
@@ -1813,11 +1813,9 @@ export function parseModelBenchmarks(json: unknown): BenchmarkScore[] {
   return out
 }
 
-/** Merges every catalog card that folds to the same leaderboard alias. Dated
- * builds of one model are one model: the newest card wins a benchmark it
- * reports, and benchmarks it omits are filled from older releases. This is the
- * fallback for a release whose card is missing a benchmark, without borrowing
- * scores from a genuinely different model in the same family. */
+/** Merges duplicate catalog cards for the exact same model name. Dated builds
+ * are separate canonical models (`-1017` and `-1214` do not share benchmarks);
+ * only repeated cards for one exact name merge, newest first. */
 export function mergeCatalogBenchmarks(catalog: unknown): Map<string, BenchmarkScore[]> {
   const models = (catalog as any)?.models
   const entries = Array.isArray(models)
@@ -1828,7 +1826,7 @@ export function mergeCatalogBenchmarks(catalog: unknown): Map<string, BenchmarkS
   const grouped = new Map<string, Array<{ date: number; rows: BenchmarkScore[] }>>()
   for (const entry of entries) {
     const id = typeof entry?.id === "string" ? entry.id : ""
-    const alias = poolAlias(id.split("/").pop() ?? "")
+    const alias = poolExactAlias(id)
     if (!alias) continue
     const rows = parseModelBenchmarks(entry?.benchmarks)
     if (rows.length === 0) continue
@@ -1863,7 +1861,11 @@ export function mergeCatalogBenchmarks(catalog: unknown): Map<string, BenchmarkS
   return out
 }
 
-/** The persisted benchmark catalog: scores by leaderboard alias, canonical
+/** Snapshot schema version. Version 2 keys benchmark cards by exact model name;
+ * older family-merged snapshots are rejected so dated builds refetch. */
+export const CATALOG_SNAPSHOT_VERSION = 2
+
+/** The persisted benchmark catalog: scores by exact model name, canonical
  * identities by `provider/model`, and the provider ids the catalog covers. */
 export interface CatalogSnapshot {
   scores: Map<string, BenchmarkScore[]>
@@ -1872,12 +1874,13 @@ export interface CatalogSnapshot {
 }
 
 /** Reads a stored catalog snapshot. The score map is nested under `scores`,
- * next to the `at` timestamp; older snapshots lack `identity`/`providers`, so
- * they are treated as stale and refetched instead of silently losing the
- * cross-provider identities (which would price every provider as catalogued). */
+ * next to the `at` timestamp; older snapshots lack the version/identity/
+ * providers shape, so they are treated as stale and refetched instead of
+ * silently losing exact dated keys or cross-provider identities. */
 export function catalogSnapshot(value: unknown): CatalogSnapshot | undefined {
   if (!value || typeof value !== "object") return undefined
   const wrapper = value as Record<string, unknown>
+  if (wrapper.version !== CATALOG_SNAPSHOT_VERSION) return undefined
   const stored = wrapper.scores && typeof wrapper.scores === "object" ? wrapper.scores : {}
   const scores: Record<string, BenchmarkScore[]> = {}
   for (const [id, rows] of Object.entries(stored)) {
@@ -1901,7 +1904,7 @@ export function catalogSnapshot(value: unknown): CatalogSnapshot | undefined {
     if (typeof id === "string") providers.add(id)
   }
   const indexed = new Map<string, BenchmarkScore[]>()
-  for (const [id, rows] of Object.entries(scores)) indexed.set(poolAlias(id), rows)
+  for (const [id, rows] of Object.entries(scores)) indexed.set(poolExactAlias(id), rows)
   return { scores: indexed, identity, providers }
 }
 
@@ -1962,56 +1965,78 @@ export function parseCacheRatio(json: unknown): Record<string, number> {
   return ratios
 }
 
-/** 1-based usage ranks keyed by `poolAlias`, first occurrence winning. Used to
- * attach the public top-models position to a catalog model. */
+/** 1-based usage ranks keyed by `poolExactAlias`, first occurrence winning.
+ * Used to attach the public top-models position to a catalog model. */
 export function usageRanks(leaderboard: readonly string[]): Map<string, number> {
   const ranks = new Map<string, number>()
   leaderboard.forEach((id, index) => {
-    const key = poolAlias(id)
+    const key = poolExactAlias(id)
     if (key !== "" && !ranks.has(key)) ranks.set(key, index + 1)
   })
   return ranks
 }
 
+/** Every leaderboard row matched to the candidate models, in leaderboard
+ * order. An undated row goes to the newest dated build in its family; an
+ * explicitly dated row only matches that build (a missing version matches
+ * nothing rather than borrowing another build's rank). */
+export function leaderboardRowMatches(
+  models: readonly PoolModel[],
+  leaderboard: readonly string[],
+): Array<{ row: string; model: PoolModel }> {
+  const ordered = [...models].sort(
+    (a, b) => compareModelIDs(a, b) || (a.providerID < b.providerID ? -1 : a.providerID > b.providerID ? 1 : 0),
+  )
+  const byAlias = new Map<string, Map<string, { model: PoolModel; version: number }>>()
+  for (const model of ordered) {
+    for (const id of [model.canonicalID, model.modelID]) {
+      if (!id) continue
+      const { alias, version } = poolAliasVersion(id)
+      if (!alias) continue
+      const matches = byAlias.get(alias) ?? new Map<string, { model: PoolModel; version: number }>()
+      const key = candidateKey(model)
+      if (!matches.has(key)) matches.set(key, { model, version: version ?? 0 })
+      byAlias.set(alias, matches)
+    }
+  }
+  const out: Array<{ row: string; model: PoolModel }> = []
+  for (const id of leaderboard) {
+    const wanted = poolAliasVersion(id)
+    const entries = [...(byAlias.get(wanted.alias)?.values() ?? [])]
+    if (entries.length === 0) continue
+    const versions = new Set(entries.map((entry) => entry.version))
+    if (wanted.version !== undefined && !versions.has(wanted.version)) continue
+    const target = wanted.version !== undefined ? wanted.version : Math.max(...versions)
+    for (const entry of entries) {
+      if (entry.version !== target) continue
+      out.push({ row: id, model: entry.model })
+    }
+  }
+  return out
+}
+
 /** The default pool's window: the catalog models matched to the public usage
- * leaderboard, in leaderboard order, truncated to `topK`. Unranked models do
- * not qualify - popularity is the gate, so a free or obscure model cannot
- * enter through a cost tiebreak. With no usable ranking (fetch failed, or
- * nothing in the catalog is on it) the window falls back to the whole pool
- * ranked by blended price, so routing still has candidates (fail open). */
+ * leaderboard, in leaderboard order, truncated to `topK`. Dated builds are
+ * distinct canonical models: an undated leaderboard row goes to the newest
+ * dated build in its family, and an explicitly dated row selects that build.
+ * Unranked models do not qualify - popularity is the gate, so a free or
+ * obscure model cannot enter through a cost tiebreak. With no usable ranking
+ * (fetch failed, or nothing in the catalog is on it) the window falls back to
+ * the whole pool ranked by blended price, so routing still has candidates
+ * (fail open). */
 export function rankDefaultPool(
   models: readonly PoolModel[],
   leaderboard: readonly string[],
   topK: number = DEFAULT_POOL.topK,
 ): PoolModel[] {
-  const ordered = [...models].sort(
-    (a, b) => compareModelIDs(a, b) || (a.providerID < b.providerID ? -1 : a.providerID > b.providerID ? 1 : 0),
-  )
-  const exact = new Map<string, PoolModel>()
-  const byAlias = new Map<string, PoolModel[]>()
-  for (const model of ordered) {
-    const key = poolAlias(model.modelID)
-    if (!exact.has(key)) exact.set(key, model)
-    for (const alias of poolAliases(model)) {
-      const matches = byAlias.get(alias) ?? []
-      if (!matches.some((item) => candidateKey(item) === candidateKey(model))) matches.push(model)
-      byAlias.set(alias, matches)
-    }
-  }
   const window: PoolModel[] = []
   const seen = new Set<string>()
   const limit = Math.max(1, topK)
-  for (const id of leaderboard) {
-    const key = poolAlias(id)
-    const exactMatch = exact.get(key)
-    const matches = [...(exactMatch ? [exactMatch] : []), ...(byAlias.get(key) ?? [])]
-    for (const model of matches) {
-      const modelKey = candidateKey(model)
-      if (seen.has(modelKey)) continue
-      seen.add(modelKey)
-      window.push(model)
-      if (window.length >= limit) break
-    }
+  for (const { model } of leaderboardRowMatches(models, leaderboard)) {
+    const modelKey = candidateKey(model)
+    if (seen.has(modelKey)) continue
+    seen.add(modelKey)
+    window.push(model)
     if (window.length >= limit) break
   }
   return window.length > 0 ? window : cheapestModels(models, topK)
@@ -2020,27 +2045,44 @@ export function rankDefaultPool(
 // The leaderboard reports the id a request was served under, not the catalog
 // id: a Console free tier is listed as `beam-free` while usage lands on the
 // upstream `reflection/beam-1.0-501b-a23b`, and a dated build keeps its own
-// row. Normalizing both sides to a bare model name lets one model collect all
-// of its rows instead of competing with itself for window slots. Only
-// structural differences are bridged; a spelling no catalog id or canonical id
-// agrees on (`deepseek-v4p1-flash` from Fireworks vs `deepseek-v4.1-flash`)
-// stays unmatched rather than being guessed, which costs a duplicate row but
-// can never invent an identity.
+// row. Exact names identify a model; only the free-tier and provider spelling
+// are bridged, plus an undated row resolving to the newest dated build in its
+// family. A spelling no catalog id or canonical id agrees on
+// (`deepseek-v4p1-flash` from Fireworks vs `deepseek-v4.1-flash`) stays
+// unmatched rather than being guessed, which costs a duplicate row but can
+// never invent an identity.
 
-/** A catalog or leaderboard id reduced to its model name: lowercased, with a
- * provider segment (`openrouter/deepseek-…`), a free-tier suffix and a dated
- * build suffix (`-1017`, `-1017-op`) removed. Only structural differences are
- * bridged; a different spelling still stays unmatched. */
-export function poolAlias(id: string): string {
+/** A catalog or leaderboard id reduced to its exact model name: lowercased,
+ * with a provider segment (`openrouter/deepseek-…`) and a free-tier suffix
+ * removed, but dated builds kept distinct (`deepseek-v4.1-flash-1017`). */
+export function poolExactAlias(id: string): string {
   let key = id.trim().toLowerCase()
   const slash = key.lastIndexOf("/")
   if (slash >= 0) key = key.slice(slash + 1)
-  for (const suffix of [/-free$/, /-\d{4}(?:-op)?$/]) key = key.replace(suffix, "")
-  return key
+  return key.replace(/-free$/, "")
 }
 
-/** Every leaderboard key a catalog model can be reported under: its own id
- * plus its canonical id's model segment (`deepseek/deepseek-v4.1-flash`). */
+/** A catalog or leaderboard id split into its family alias and dated-build
+ * suffix (`-1017`, `-1017-op`), the version number used to pick the newest
+ * build when the leaderboard row is undated. */
+export function poolAliasVersion(id: string): { alias: string; version?: number } {
+  const key = poolExactAlias(id)
+  const match = /^(.*)-(\d{4})(?:-op)?$/.exec(key)
+  if (!match) return { alias: key }
+  return { alias: match[1]!, version: Number(match[2]) }
+}
+
+/** A catalog or leaderboard id reduced to its model family: lowercased, with a
+ * provider segment (`openrouter/deepseek-…`), a free-tier suffix and a dated
+ * build suffix (`-1017`, `-1017-op`) removed. Only structural differences are
+ * bridged; a different spelling still stays unmatched. Use `poolExactAlias`
+ * when dated builds must stay distinct. */
+export function poolAlias(id: string): string {
+  return poolAliasVersion(id).alias
+}
+
+/** Every leaderboard family alias a catalog model can be reported under: its
+ * own id plus its canonical id's model segment (`deepseek/deepseek-v4.1-flash`). */
 export function poolAliases(model: { modelID: string; canonicalID?: string }): string[] {
   const aliases = new Set<string>()
   const add = (id: string | undefined): void => {
@@ -2050,6 +2092,20 @@ export function poolAliases(model: { modelID: string; canonicalID?: string }): s
   }
   add(model.modelID)
   add(model.canonicalID?.split("/").pop())
+  return [...aliases]
+}
+
+/** Exact benchmark-card keys for a catalog model: its canonical identity
+ * first, then its own model id, preserving dated builds. */
+export function poolExactAliases(model: { modelID: string; canonicalID?: string }): string[] {
+  const aliases = new Set<string>()
+  const add = (id: string | undefined): void => {
+    if (!id) return
+    const key = poolExactAlias(id)
+    if (key) aliases.add(key)
+  }
+  add(model.canonicalID)
+  add(model.modelID)
   return [...aliases]
 }
 
@@ -2320,7 +2376,7 @@ export function strengthDetails(
     for (const [alias, rows] of universe) contributors.push({ key: `\u0000${alias}`, rows })
     for (const model of models) {
       let matched = false
-      for (const alias of poolAliases(model)) {
+      for (const alias of poolExactAliases(model)) {
         if (!universe.has(alias)) continue
         selfKey.set(candidateKey(model), `\u0000${alias}`)
         matched = true
@@ -4129,10 +4185,11 @@ export function resolveCatalogCanonical(
   return base ? identity.get(candidateKey({ providerID: base, modelID })) : undefined
 }
 
-/** The key pool candidates collapse under: canonical identity when known,
- * exact model id across Console plans before it is, else provider/model. */
+/** The key pool candidates collapse under: exact canonical identity when
+ * known (dated builds stay distinct), exact model id across Console plans
+ * before it is, else provider/model. */
 export function poolDedupeKey(providerID: string, modelID: string, canonicalID?: string): string {
-  if (canonicalID) return `canonical:${poolAlias(canonicalID)}`
+  if (canonicalID) return `canonical:${canonicalID.trim().toLowerCase()}`
   return isConsoleProviderID(providerID) ? `model:${modelID}` : `candidate:${providerID}/${modelID}`
 }
 
