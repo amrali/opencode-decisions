@@ -51,7 +51,7 @@ import {
   poolDedupeKey,
   percentileRanks,
   poolCut,
-  parsePoolProviderOption,
+  parsePoolProvidersOption,
   parsePoolDisjoint,
   parseBenchmarkViews,
   poolRunCost,
@@ -1569,13 +1569,19 @@ describe("pool size and cost helpers", () => {
     expect(parseGoUsage(null)).toBeUndefined()
   })
 
-  test("poolProvider parses any provider id", () => {
-    expect(parsePoolProviderOption("opencode-go")).toBe("opencode-go")
-    expect(parsePoolProviderOption(" opencode ")).toBe("opencode")
-    expect(parsePoolProviderOption("munito")).toBe("munito")
-    expect(parsePoolProviderOption("  ")).toBeUndefined()
-    expect(parsePoolProviderOption(40)).toBeUndefined()
-    expect(parsePoolProviderOption(undefined)).toBeUndefined()
+  test("poolProviders parses one provider id or a list", () => {
+    expect(parsePoolProvidersOption("opencode-go")).toEqual(["opencode-go"])
+    expect(parsePoolProvidersOption(" opencode ")).toEqual(["opencode"])
+    expect(parsePoolProvidersOption("munito")).toEqual(["munito"])
+    expect(parsePoolProvidersOption(["opencode-go", " deepseek ", "opencode-go"])).toEqual([
+      "opencode-go",
+      "deepseek",
+    ])
+    expect(parsePoolProvidersOption(["opencode-go", "", 40])).toEqual(["opencode-go"])
+    expect(parsePoolProvidersOption("  ")).toBeUndefined()
+    expect(parsePoolProvidersOption([])).toBeUndefined()
+    expect(parsePoolProvidersOption(40)).toBeUndefined()
+    expect(parsePoolProvidersOption(undefined)).toBeUndefined()
   })
 
   test("poolDisjoint is opt-in and malformed values keep the pools shared", () => {

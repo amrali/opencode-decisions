@@ -179,7 +179,7 @@ import {
   parseIdleAuto,
   parseDecisionIndex,
   decisionProvidersFromRegistry,
-  parsePoolProviderOption,
+  parsePoolProvidersOption,
   parsePoolDisjoint,
   parseBenchmarkViews,
   DEFAULT_BENCHMARK_VIEWS,
@@ -763,9 +763,10 @@ let OPTIONS_FALLBACKS: string[] = []
  * detects the plan from the active Console account, falling back to the base
  * plan. Decides which plan's monthly allowances are read. */
 let OPTIONS_GO_PLAN: GoPlanOption = "auto"
-/** The `poolProvider` option: restricts the pool to one host provider's
- * catalog; undefined keeps every enabled provider. */
-let OPTIONS_POOL_PROVIDER: string | undefined = undefined
+/** The `poolProviders` option (legacy alias `poolProvider`): restricts the
+ * pool to these host providers' catalogs; undefined keeps every enabled
+ * provider. */
+let OPTIONS_POOL_PROVIDERS: ReadonlySet<string> | undefined = undefined
 /** Whether review pools subtract the default pool. Off by default: both
  * entries may route to the same model, including the best one. */
 let OPTIONS_POOL_DISJOINT = false
@@ -2083,8 +2084,8 @@ async function loadConsoleConsent(): Promise<void> {
 // chat provider gets no default pool (routing stays off) rather than routing
 // onto a provider the workspace does not serve.
 function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> | null): PoolModel[] {
-  // The poolProvider option can tie the pool to one provider's catalog.
-  const poolProvider = OPTIONS_POOL_PROVIDER
+  // The poolProviders option can tie the pool to specific providers' catalogs.
+  const poolProviders = OPTIONS_POOL_PROVIDERS
   const byID = new Map<string, PoolModel>()
   // Console plans serve the same model id with different prices. Remember the
   // key the first plan used so a sibling without a canonical id still collapses
@@ -2098,7 +2099,7 @@ function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> 
     // cheaper row's provider is denied, so filtering afterwards could drop the
     // model entirely.
     if (enabled && !enabled.has(providerID)) continue
-    if (poolProvider && providerID !== poolProvider) continue
+    if (poolProviders && !poolProviders.has(providerID)) continue
     const modelID =
       typeof info?.id === "string" ? info.id : typeof info?.modelID === "string" ? info.modelID : ""
     if (!modelID) continue
@@ -2616,6 +2617,7 @@ export default Plugin.define({
     // A fresh host starts undecidable; a previous setup's allowlist must not
     // deny its providers before the first registry read.
     HOST_PROVIDER_GATE.enabled = null
+    OPTIONS_POOL_PROVIDERS = undefined
     PROVIDER_CANONICAL = new Map()
     CONSOLE_BRIDGE_MISSES.clear()
     const generateApi = (ctx as any)?.experimental?.generate
@@ -2646,14 +2648,20 @@ export default Plugin.define({
         "[decision] provider: the \"provider\" option is retired - deployments follow full \"<provider>/<id>\" refs from the OpenCode provider registry",
       )
     }
-    const poolProviderOption = parsePoolProviderOption(o.poolProvider)
-    if (o.poolProvider !== undefined && !poolProviderOption) {
+    if (o.poolProviders !== undefined && o.poolProvider !== undefined) {
+      console.log("[decision] poolProvider: ignored because poolProviders is set")
+    }
+    const providersRaw = o.poolProviders !== undefined ? o.poolProviders : o.poolProvider
+    const providersOptionName = o.poolProviders !== undefined ? "poolProviders" : "poolProvider"
+    const poolProvidersOption = parsePoolProvidersOption(providersRaw)
+    if (providersRaw !== undefined && !poolProvidersOption) {
+      const detail = Array.isArray(providersRaw) ? "has no usable provider ids" : "is not a provider id"
       console.log(
-        `[decision] poolProvider: ${JSON.stringify(o.poolProvider)} is not a provider id - keeping every enabled provider`,
+        `[decision] ${providersOptionName}: ${JSON.stringify(providersRaw)} ${detail} - keeping every enabled provider`,
       )
-    } else if (poolProviderOption) {
-      OPTIONS_POOL_PROVIDER = poolProviderOption
-      console.log(`[decision] poolProvider: ${poolProviderOption} (from plugin options)`)
+    } else if (poolProvidersOption) {
+      OPTIONS_POOL_PROVIDERS = new Set(poolProvidersOption)
+      console.log(`[decision] ${providersOptionName}: ${poolProvidersOption.join(", ")} (from plugin options)`)
     }
     const disjointOption = parsePoolDisjoint(o.poolDisjoint)
     OPTIONS_POOL_DISJOINT = disjointOption.disjoint

@@ -274,8 +274,8 @@ pin storage). Rationale worth remembering when extending it:
   window (`poolCut`), since the user chose it. Route-time review
   disjointness still subtracts the `default` entry's pool when enabled, so the
   invariant holds regardless of which cut a review entry inlines. It ranks the
-  session's chat-model catalog across every enabled provider; `poolProvider`
-  can narrow it to one. `pool` is a boolean-or-object key: named pools
+  session's chat-model catalog across every enabled provider; `poolProviders`
+  (legacy alias `poolProvider`) can narrow it to one or more. `pool` is a boolean-or-object key: named pools
   and the top-level `pools` option were removed while the feature was a day
   old, and a leftover string warns and fails closed (it never silently routes
   onto a cut the user did not configure). `pool: false` leaves an

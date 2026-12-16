@@ -40,6 +40,8 @@ function makeHost(opts: {
   auto?: any
   model?: any
   poolDisjoint?: boolean
+  poolProviders?: unknown
+  poolProvider?: unknown
 }) {
   const startedAt = Date.now()
   const calls: Array<{ providerID: string; id: string; variant?: string }> = []
@@ -64,6 +66,8 @@ function makeHost(opts: {
       screen: { enabled: false },
       auto: opts.auto ?? { candidates: opts.candidates ?? ["munito/cheap"] },
       poolDisjoint: opts.poolDisjoint,
+      ...(opts.poolProviders !== undefined ? { poolProviders: opts.poolProviders } : {}),
+      ...(opts.poolProvider !== undefined ? { poolProvider: opts.poolProvider } : {}),
     },
     location: { directory: "/tmp/decision-route-boot" },
     app: { version: "0.0.0-test" },
@@ -331,5 +335,62 @@ describe("auto-entry routing right after boot", () => {
 
     expect(host.calls.length).toBeGreaterThan(0)
     expect(host.calls.every((model) => model.id !== "mimo-v2.5")).toBe(true)
+  })
+
+  test("poolProviders restricts the auto pool to the listed providers", async () => {
+    const host = await setup(
+      makeHost({
+        catalogAfterMs: 0,
+        auto: { default: {}, review: {} },
+        poolProviders: ["alpha", "gamma"],
+        catalog: [
+          { providerID: "beta", id: "cheapest", cost: { input: 0.1, output: 0.1 }, variants: [] },
+          { providerID: "alpha", id: "allowed", cost: { input: 1, output: 2 }, variants: [] },
+          { providerID: "gamma", id: "allowed-two", cost: { input: 5, output: 5 }, variants: [] },
+        ],
+      }),
+    )
+
+    await host.firePrompt("route this turn")
+
+    expect(host.calls.length).toBeGreaterThan(0)
+    expect(host.calls[0]?.providerID).toBe("alpha")
+  })
+
+  test("poolProviders wins over the legacy poolProvider alias", async () => {
+    const host = await setup(
+      makeHost({
+        catalogAfterMs: 0,
+        auto: { default: {}, review: {} },
+        poolProviders: ["alpha"],
+        poolProvider: ["beta"],
+        catalog: [
+          { providerID: "beta", id: "cheapest", cost: { input: 0.1, output: 0.1 }, variants: [] },
+          { providerID: "alpha", id: "allowed", cost: { input: 1, output: 2 }, variants: [] },
+        ],
+      }),
+    )
+
+    await host.firePrompt("route this turn")
+
+    expect(host.calls[0]?.providerID).toBe("alpha")
+  })
+
+  test("the legacy poolProvider alias still restricts the auto pool", async () => {
+    const host = await setup(
+      makeHost({
+        catalogAfterMs: 0,
+        auto: { default: {}, review: {} },
+        poolProvider: ["beta"],
+        catalog: [
+          { providerID: "alpha", id: "cheapest", cost: { input: 0.1, output: 0.1 }, variants: [] },
+          { providerID: "beta", id: "allowed", cost: { input: 1, output: 2 }, variants: [] },
+        ],
+      }),
+    )
+
+    await host.firePrompt("route this turn")
+
+    expect(host.calls[0]?.providerID).toBe("beta")
   })
 })

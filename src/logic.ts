@@ -5752,14 +5752,20 @@ export function decisionProvidersFromRegistry(
   return out
 }
 
-/** Parses the `poolProvider` plugin option: any non-empty host provider id
- * restricts the pool to that provider's entries. An absent or blank value
- * returns undefined - the plugin keeps every enabled provider and logs a
- * hint, never guesses. */
-export function parsePoolProviderOption(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined
-  const value = raw.trim()
-  return value === "" ? undefined : value
+/** Parses the `poolProviders` plugin option (legacy alias `poolProvider`): a
+ * host provider id or an array of ids restricts the pool to those providers'
+ * entries. Blank and non-string entries are ignored; no usable id returns
+ * undefined - the plugin keeps every enabled provider and logs a hint, never
+ * guesses. */
+export function parsePoolProvidersOption(raw: unknown): string[] | undefined {
+  const entries = Array.isArray(raw) ? raw : [raw]
+  const ids: string[] = []
+  for (const entry of entries) {
+    if (typeof entry !== "string") continue
+    const value = entry.trim()
+    if (value !== "" && !ids.includes(value)) ids.push(value)
+  }
+  return ids.length > 0 ? ids : undefined
 }
 
 /** Parses the `poolDisjoint` plugin option. Only literal `true` turns the
