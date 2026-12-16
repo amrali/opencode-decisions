@@ -190,6 +190,9 @@ import {
   parseModelsDevMultipliers,
   type CatalogSnapshot,
   providerCanonicalMap,
+  poolDedupeKey,
+  providerCatalogBase,
+  resolveCatalogCanonical,
   isConsoleProviderID,
   parseRouteSources,
   parseScreenAnnotation,
@@ -807,9 +810,11 @@ let CATALOG_IDENTITY = new Map<string, string>()
 /** Provider ids the benchmark catalog knows. A provider outside this set is
  * user configured: its own prices win over the public measured ones. */
 let CATALOG_PROVIDERS = new Set<string>()
-/** `canonical` hints from the host provider registry, for custom providers
- * that inherit a built-in provider's catalog defaults. */
+/** Catalog provider base per host provider: explicit `canonical` registry
+ * hints plus the `console-*` prefix bridge. */
 let PROVIDER_CANONICAL = new Map<string, string>()
+/** Console providers already reported as missing a catalog identity bridge. */
+const CONSOLE_BRIDGE_MISSES = new Set<string>()
 let RESOLVED_ENDPOINT: string | undefined = CONSOLE_ENDPOINT
 let RESOLVED_CHAIN: CredentialChain = credentialChain()
 
@@ -2074,20 +2079,6 @@ async function loadConsoleConsent(): Promise<void> {
 // host's provider allowlist serves is eligible. A session with no eligible
 // chat provider gets no default pool (routing stays off) rather than routing
 // onto a provider the workspace does not serve.
-/** Resolves the catalog identity a host model row belongs to: the host's own
- * canonical id first, then the benchmark catalog's provider-local mapping,
- * then a custom provider's `canonical` hint. Facts and pool ranking must use
- * the same identity or the judge sees signals the pool never ranked on. */
-function resolveCatalogCanonical(providerID: string, modelID: string, info: unknown): string | undefined {
-  const own = (info as any)?.canonical_id
-  if (typeof own === "string" && own !== "") return own
-  const key = `${providerID}/${modelID}`
-  const found = CATALOG_IDENTITY.get(key)
-  if (found) return found
-  const base = PROVIDER_CANONICAL.get(providerID)
-  return base ? CATALOG_IDENTITY.get(`${base}/${modelID}`) : undefined
-}
-
 function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> | null): PoolModel[] {
   // The poolProvider option can tie the pool to one provider's catalog.
   const poolProvider = OPTIONS_POOL_PROVIDER
@@ -2121,9 +2112,17 @@ function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> 
 
     // OpenCode's model.list() carries a canonical id only for Console
     // catalogs. The benchmark catalog maps provider-local ids to that same
-    // identity; a custom provider declaring `canonical` inherits its catalog.
+    // identity; a custom provider declaring `canonical` inherits its catalog,
+    // and a `console-*` provider id bridges to the catalog provider after its prefix.
     const key = `${providerID}/${modelID}`
-    const canonicalID = resolveCatalogCanonical(providerID, modelID, info)
+    const canonicalID = resolveCatalogCanonical(providerID, modelID, info, CATALOG_IDENTITY, PROVIDER_CANONICAL)
+    if (!canonicalID && providerID.startsWith("console-") && !CONSOLE_BRIDGE_MISSES.has(key)) {
+      CONSOLE_BRIDGE_MISSES.add(key)
+      const base = PROVIDER_CANONICAL.get(providerID) ?? providerCatalogBase(providerID) ?? providerID
+      console.log(
+        `[decision] route: console provider ${key} has no catalog identity under "${base}" - keeping it as its own candidate`,
+      )
+    }
     const alias = canonicalID ? poolAlias(canonicalID) : poolAlias(modelID)
     const aliases = canonicalID ? [alias, poolAlias(modelID)] : [alias]
 
@@ -2160,11 +2159,7 @@ function routingPoolModels(models: Iterable<any>, enabled?: ReadonlySet<string> 
     // Console plans before identities are known) by cheapest run cost. Without
     // a canonical id, only Console plan ids are interchangeable; a user's
     // `coder` on two providers stays two candidates.
-    let dedupeKey = canonicalID
-      ? `canonical:${poolAlias(canonicalID)}`
-      : isConsoleProviderID(providerID)
-        ? `model:${modelID}`
-        : `candidate:${key}`
+    let dedupeKey = poolDedupeKey(providerID, modelID, canonicalID)
     if (isConsoleProviderID(providerID)) {
       const siblingKey = consoleKeys.get(modelID)
       if (siblingKey) dedupeKey = siblingKey
@@ -2610,6 +2605,7 @@ export default Plugin.define({
     // deny its providers before the first registry read.
     HOST_PROVIDER_GATE.enabled = null
     PROVIDER_CANONICAL = new Map()
+    CONSOLE_BRIDGE_MISSES.clear()
     const generateApi = (ctx as any)?.experimental?.generate
     HOST_DECISIONS =
       typeof generateApi?.decisions === "function" ? (input: any) => generateApi.decisions(input) : undefined
@@ -4865,7 +4861,13 @@ export default Plugin.define({
                   const info = infoCache.get(key) ?? listIndex.map?.get(key)
                   const catalog = catalogModelFacts(providerID, modelID, info)
                   if (!catalog) return undefined
-                  const canonicalID = resolveCatalogCanonical(providerID, modelID, info)
+                  const canonicalID = resolveCatalogCanonical(
+                    providerID,
+                    modelID,
+                    info,
+                    CATALOG_IDENTITY,
+                    PROVIDER_CANONICAL,
+                  )
                   const aliases = canonicalID
                     ? [poolAlias(canonicalID), poolAlias(modelID)]
                     : [poolAlias(modelID)]

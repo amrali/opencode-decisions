@@ -42,6 +42,9 @@ import {
   parseTrainingConsent,
   poolAlias,
   providerCanonicalMap,
+  providerCatalogBase,
+  resolveCatalogCanonical,
+  poolDedupeKey,
   percentileRanks,
   poolCut,
   parsePoolProviderOption,
@@ -372,6 +375,93 @@ describe("cross-provider catalog identities", () => {
     const identity = parseCatalogIdentity(catalog)
     const base = providerCanonicalMap(registry).get("acme")
     expect(identity.get(`${base}/deepseek-flash`)).toBe("deepseek/deepseek-v4.1-flash-1017")
+  })
+
+  test("a Console profile bridges to the catalog provider after its prefix", () => {
+    const hints = providerCanonicalMap([{ id: "console-deepseek" }, { id: "console-" }])
+    expect(hints.get("console-deepseek")).toBe("deepseek")
+    expect(hints.has("console-")).toBe(false)
+    expect(providerCatalogBase("console-deepseek")).toBe("deepseek")
+    expect(providerCatalogBase("console-acme", "deepseek")).toBe("deepseek")
+    expect(providerCatalogBase("console-")).toBeUndefined()
+    expect(providerCatalogBase("deepseek")).toBeUndefined()
+
+    const identity = parseCatalogIdentity(catalog)
+    expect(resolveCatalogCanonical("console-deepseek", "deepseek-flash", {}, identity, hints)).toBe(
+      "deepseek/deepseek-v4.1-flash-1017",
+    )
+    expect(resolveCatalogCanonical("console-deepseek", "deepseek-flash", {}, identity)).toBe(
+      "deepseek/deepseek-v4.1-flash-1017",
+    )
+    // The host's own canonical id still wins over every catalog bridge.
+    expect(
+      resolveCatalogCanonical(
+        "console-deepseek",
+        "deepseek-flash",
+        { canonical_id: "other/model" },
+        identity,
+        hints,
+      ),
+    ).toBe("other/model")
+  })
+
+  test("console-munito-eu bridges to the shared Go dedupe key and prefers the Go row", () => {
+    const profileCatalog = {
+      providers: {
+        "munito-eu": {
+          models: {
+            "deepseek-ai/deepseek-v4.1-flash-1017": {
+              canonical_model_id: "deepseek/deepseek-v4.1-flash-1017",
+            },
+          },
+        },
+      },
+    }
+    const identity = parseCatalogIdentity(profileCatalog)
+    const hints = providerCanonicalMap([{ id: "console-munito-eu" }])
+    const consoleID = resolveCatalogCanonical(
+      "console-munito-eu",
+      "deepseek-ai/deepseek-v4.1-flash-1017",
+      {},
+      identity,
+      hints,
+    )
+    const goID = "deepseek/deepseek-v4.1-flash-1214"
+    expect(consoleID).toBe("deepseek/deepseek-v4.1-flash-1017")
+    expect(poolDedupeKey("console-munito-eu", "deepseek-ai/deepseek-v4.1-flash-1017", consoleID)).toBe(
+      "canonical:deepseek-v4.1-flash",
+    )
+    expect(poolDedupeKey("opencode-go", "deepseek-v4.1-flash", goID)).toBe(
+      poolDedupeKey("console-munito-eu", "deepseek-ai/deepseek-v4.1-flash-1017", consoleID),
+    )
+    // Without a canonical id the two spellings stay distinct candidates.
+    expect(poolDedupeKey("console-munito-eu", "deepseek-ai/deepseek-v4.1-flash-1017")).toBe(
+      "model:deepseek-ai/deepseek-v4.1-flash-1017",
+    )
+    expect(poolDedupeKey("custom", "coder")).toBe("candidate:custom/coder")
+
+    const consoleModel = {
+      providerID: "console-munito-eu",
+      modelID: "deepseek-ai/deepseek-v4.1-flash-1017",
+      canonicalID: consoleID,
+      tokenInputCost: 0.3029,
+      tokenOutputCost: 1.2114,
+      tokenCachedInputCost: 0.0606,
+      cacheRatio: 0.9,
+    }
+    const goModel = {
+      providerID: "opencode-go",
+      modelID: "deepseek-v4.1-flash",
+      canonicalID: goID,
+      monthlyLimitUsd: 100,
+      goPlanUsd: 10,
+      tokenInputCost: 0.3029,
+      tokenOutputCost: 1.2114,
+      tokenCachedInputCost: 0.0606,
+      cacheRatio: 0.9,
+    }
+    expect(cheaperPoolModel(consoleModel, goModel).providerID).toBe("opencode-go")
+    expect(cheaperPoolModel(goModel, consoleModel).providerID).toBe("opencode-go")
   })
 
   test("Console training switches never gate another provider's models", () => {
@@ -1484,10 +1574,16 @@ describe("pool size and cost helpers", () => {
           { id: "acme", canonical: "deepseek" },
           { id: "opencode" },
           { id: "bad", canonical: 7 },
+          { id: "console-munito-eu" },
         ],
       }).get("acme"),
     ).toBe("deepseek")
     expect(providerCanonicalMap({ acme: { canonical: "deepseek" } }).get("acme")).toBe("deepseek")
+    expect(
+      providerCanonicalMap({
+        data: [{ id: "acme", canonical: "deepseek" }, { id: "console-munito-eu" }],
+      }).get("console-munito-eu"),
+    ).toBe("munito-eu")
   })
 
   test("poolAlias folds a provider segment but not a different spelling", () => {

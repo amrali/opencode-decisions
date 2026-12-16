@@ -164,9 +164,9 @@ pin storage). Rationale worth remembering when extending it:
   the host's provider allowlist serves, filtered by `enabled`/status/
   `time.deprecated`, tool support, and a context window. Duplicate models
   collapse by canonical identity (or by model id for Console plans before
-  identities are known) to the provider with the lower listed price (the
-  same model is often cheaper on `opencode-go`), ranked by the public
-  leaderboard, truncated to the top 18. Leaderboard ids are matched
+  identities are known) to the provider with the lower cache-adjusted run
+  cost (the same model is often cheaper on `opencode-go`), ranked by the
+  public leaderboard, truncated to the top 18. Leaderboard ids are matched
   structurally: `-free`, dated build (`-1017`, `-1017-op`) and provider
   (`openrouter/…`) suffixes fold into the bare model name. The canonical
   identity comes from the Console registry when present, otherwise from the
@@ -174,8 +174,10 @@ pin storage). Rationale worth remembering when extending it:
   models.opencode.ai catalog already fetched for benchmarks; OpenCode's
   `model.list()` does not expose it for models.dev providers (host issue
   #64845). A custom provider declaring `canonical` inherits that provider's
-  catalog identities; a provider outside the catalog keeps its own prices
-  instead of the public measured ones, while usage and strength still apply.
+  catalog identities; otherwise any `console-*` provider id falls back to the
+  catalog provider after its prefix. A provider outside the catalog keeps its
+  own prices instead of the public measured ones, while usage and strength
+  still apply.
   Console training switches gate only `opencode`, `opencode-go` and
   `console-*` models; a row neither side agrees on (Fireworks calls
   DeepSeek V4.1 `v4p1-flash`) is skipped instead of guessed.

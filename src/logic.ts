@@ -4081,10 +4081,19 @@ export function modelListProviders(list: unknown): Set<string> | undefined {
   return out.size > 0 ? out : undefined
 }
 
-/** The `canonical` hint of user-configured providers from the host registry.
- * A provider declaring `canonical: "deepseek"` inherits that catalog's model
- * identities, so its models can be matched to the same public statistics even
- * though the host does not surface canonical ids on the models themselves. */
+/** The catalog provider base for a host provider id: an explicit `canonical`
+ * hint wins, then any `console-*` provider id after its `console-` prefix. A
+ * provider declaring `canonical: "deepseek"` inherits that catalog's model
+ * identities, and a `console-deepseek` id bridges to the `deepseek` catalog
+ * even when the registry offers no hint. */
+export function providerCatalogBase(id: string, canonical?: unknown): string | undefined {
+  if (typeof canonical === "string" && canonical !== "") return canonical
+  if (id.startsWith("console-") && id.length > "console-".length) return id.slice("console-".length)
+  return undefined
+}
+
+/** The catalog provider hint of each host provider from the registry: its
+ * explicit `canonical` hint or its `console-*` prefix bridge. */
 export function providerCanonicalMap(registry: unknown): Map<string, string> {
   const entries = (registry as any)?.data ?? registry
   const list: any[] = Array.isArray(entries)
@@ -4095,10 +4104,36 @@ export function providerCanonicalMap(registry: unknown): Map<string, string> {
   const out = new Map<string, string>()
   for (const entry of list) {
     if (typeof entry?.id !== "string" || entry.id === "") continue
-    if (typeof entry?.canonical !== "string" || entry.canonical === "") continue
-    out.set(entry.id, entry.canonical)
+    const base = providerCatalogBase(entry.id, entry?.canonical)
+    if (base) out.set(entry.id, base)
   }
   return out
+}
+
+/** Resolves the catalog identity a host model row belongs to: the host's own
+ * `canonical_id` wins, then the catalog's exact provider-local map, then the
+ * provider's catalog base (an explicit `canonical` hint or the `console-*`
+ * prefix bridge). */
+export function resolveCatalogCanonical(
+  providerID: string,
+  modelID: string,
+  info: unknown,
+  identity: ReadonlyMap<string, string>,
+  canonicalHints: ReadonlyMap<string, string> = new Map(),
+): string | undefined {
+  const own = (info as any)?.canonical_id
+  if (typeof own === "string" && own !== "") return own
+  const found = identity.get(candidateKey({ providerID, modelID }))
+  if (found) return found
+  const base = canonicalHints.get(providerID) ?? providerCatalogBase(providerID)
+  return base ? identity.get(candidateKey({ providerID: base, modelID })) : undefined
+}
+
+/** The key pool candidates collapse under: canonical identity when known,
+ * exact model id across Console plans before it is, else provider/model. */
+export function poolDedupeKey(providerID: string, modelID: string, canonicalID?: string): string {
+  if (canonicalID) return `canonical:${poolAlias(canonicalID)}`
+  return isConsoleProviderID(providerID) ? `model:${modelID}` : `candidate:${providerID}/${modelID}`
 }
 
 /** settings.baseURL of a host-registered provider, via the OpenCode provider
