@@ -16,6 +16,7 @@ import {
   GO_LIMITS_URL,
   isFreePoolModel,
   isLargePoolModel,
+  MODEL_FACTS_MAX_ROW_CHARS,
   MODEL_FACTS_MAX_ROWS,
   modelCacheCost,
   modelCost,
@@ -739,6 +740,37 @@ describe("strengthDetails", () => {
     expect(detail.scores.get("opencode/pricey")).toBe(1)
   })
 
+  test("a dated build inherits the nearest older build's card when it has no core evidence", () => {
+    const universe = new Map<string, readonly { name: string; score: number }[]>([
+      ["m-0910", [{ name: "g1", score: 20 }]],
+      ["m-1017", [{ name: "g1", score: 80 }]],
+      ["m-1214", [{ name: "other", score: 99 }]],
+      ["peer", [{ name: "g1", score: 50 }]],
+    ])
+    const base = { providerID: "opencode", modelID: "base", canonicalID: "lab/m-0910" }
+    const older = { providerID: "opencode", modelID: "older", canonicalID: "lab/m-1017" }
+    const current = { providerID: "opencode", modelID: "current", canonicalID: "lab/m-1214" }
+    const details = strengthDetails([base, older, current], universe)
+    expect(details.groups.get("opencode/current")).toBe(1)
+    expect(details.inherited.get("opencode/current")).toBe("m-1017")
+    expect(details.scores.get("opencode/current")).toBe(details.scores.get("opencode/older"))
+    expect(details.inherited.has("opencode/older")).toBe(false)
+    expect(details.inherited.has("opencode/base")).toBe(false)
+  })
+
+  test("a dated build falls back to the undated base when no older dated build exists", () => {
+    const universe = new Map<string, readonly { name: string; score: number }[]>([
+      ["m", [{ name: "g1", score: 80 }]],
+      ["peer", [{ name: "g1", score: 50 }]],
+    ])
+    const base = { providerID: "opencode", modelID: "base", canonicalID: "lab/m" }
+    const current = { providerID: "opencode", modelID: "current", canonicalID: "lab/m-1214" }
+    const details = strengthDetails([base, current], universe)
+    expect(details.groups.get("opencode/current")).toBe(1)
+    expect(details.inherited.get("opencode/current")).toBe("m")
+    expect(details.scores.get("opencode/current")).toBe(details.scores.get("opencode/base"))
+  })
+
   test("benchmarkViews limits the curated views used for the score", () => {
     const universe = new Map<string, readonly { name: string; score: number }[]>([
       ["a", [{ name: "first", score: 90 }, { name: "second", score: 10 }]],
@@ -934,6 +966,27 @@ describe("modelFactsBlock", () => {
     expect(block).toContain("- acme/a: ctx 1M; strength")
     expect(block).toContain("over 1 benchmarks")
     expect(block).not.toContain("- acme/d: ctx 1M; strength")
+  })
+
+  test("strength inherited from an older build is marked in the facts row", () => {
+    const universe = new Map([
+      ["m-1017", [{ name: "g", score: 80 }]],
+      ["peer", [{ name: "g", score: 60 }]],
+      ["low", [{ name: "g", score: 40 }]],
+    ])
+    const table = new Map([
+      ["acme/old", facts("old", { canonicalID: "lab/m-1017", benchmarks: [{ name: "g", score: 80 }] })],
+      ["acme/new", facts("new", { canonicalID: "lab/m-1214" })],
+    ])
+    const block = modelFactsBlock(
+      modelsFor(["acme/old", "acme/new"]),
+      (p, m) => table.get(`${p}/${m}`),
+      MODEL_FACTS_MAX_ROW_CHARS,
+      universe,
+    )
+    expect(block).toContain("- acme/new: ctx 1M; strength")
+    expect(block).toContain("(inherited from m-1017)")
+    expect(block).not.toContain("- acme/old: ctx 1M; strength 1.00 over 1 benchmarks (inherited")
   })
 
   test("an empty or throwing facts callback renders nothing", () => {

@@ -1128,6 +1128,8 @@ export type BenchmarkUniverse = ReadonlyMap<string, readonly BenchmarkScore[]>
 export interface ModelFacts {
   providerID: string
   modelID: string
+  /** The catalog's canonical model id, when known. */
+  canonicalID?: string
   /** The default-pool slot the model was picked for, when a pool supplied it. */
   poolSlot?: PickSlot
   /** Context window in tokens. */
@@ -2109,6 +2111,28 @@ export function poolExactAliases(model: { modelID: string; canonicalID?: string 
   return [...aliases]
 }
 
+/** Undated builds sort before every dated build (`-1017`, `-1214`). */
+const UNDATED_BUILD = Number.NEGATIVE_INFINITY
+
+interface BuildIdentity {
+  family: string
+  version: number
+  exact: string
+}
+
+function buildIdentity(id: string | undefined): BuildIdentity | undefined {
+  if (!id) return undefined
+  const exact = poolExactAlias(id)
+  if (!exact) return undefined
+  const { alias, version } = poolAliasVersion(exact)
+  if (!alias) return undefined
+  return { family: alias, version: version ?? UNDATED_BUILD, exact }
+}
+
+function modelBuildIdentity(model: { modelID: string; canonicalID?: string }): BuildIdentity | undefined {
+  return buildIdentity(model.canonicalID) ?? buildIdentity(model.modelID)
+}
+
 function compareModelIDs(a: PoolModel, b: PoolModel): number {
   return a.modelID < b.modelID ? -1 : a.modelID > b.modelID ? 1 : 0
 }
@@ -2277,6 +2301,9 @@ export interface StrengthDetail {
   scores: Map<string, number>
   /** Usable benchmark groups per `candidateKey`. */
   groups: Map<string, number>
+  /** `candidateKey` -> exact alias of the older build whose benchmark card
+   * supplied the score; absent when the model has its own core evidence. */
+  inherited: Map<string, string>
 }
 
 /** Default number of benchmark views the strong axis compares: the six the
@@ -2357,7 +2384,9 @@ const normalCdf = (z: number): number => 0.5 * (1 + erfApprox(z / Math.SQRT2))
  * unit against every catalog model reporting the view, clips it to +/-2.5 and
  * maps it through the normal CDF. The values a model reports are averaged and
  * shrunk toward 0.5 for thin coverage, so two strong views alone cannot top the
- * axis. A model with no core evidence scores zero. Views with fewer than two
+ * axis. A dated build with no own core evidence inherits the whole card of the
+ * nearest older build in its family; a model with no evidence on either card
+ * scores zero. Views with fewer than two
  * reporters or no spread are skipped. Without a usable core (for example a
  * fixture that uses synthetic benchmarks), the axis falls back to the original
  * mean of within-group percentiles, shrunk toward 0.5 for thin coverage. When
@@ -2372,8 +2401,14 @@ export function strengthDetails(
   // its alias set. A model absent from the universe contributes its own rows.
   const contributors: Array<{ key: string; rows: readonly BenchmarkScore[] }> = []
   const selfKey = new Map<string, string>()
+  const builds = new Map<string, BuildIdentity>()
   if (universe && universe.size > 0) {
-    for (const [alias, rows] of universe) contributors.push({ key: `\u0000${alias}`, rows })
+    for (const [alias, rows] of universe) {
+      const key = `\u0000${alias}`
+      contributors.push({ key, rows })
+      const build = buildIdentity(alias)
+      if (build) builds.set(key, build)
+    }
     for (const model of models) {
       let matched = false
       for (const alias of poolExactAliases(model)) {
@@ -2386,6 +2421,8 @@ export function strengthDetails(
         const key = candidateKey(model)
         contributors.push({ key, rows: model.benchmarks ?? [] })
         selfKey.set(key, key)
+        const build = modelBuildIdentity(model)
+        if (build) builds.set(key, build)
       }
     }
   } else {
@@ -2393,7 +2430,55 @@ export function strengthDetails(
       const key = candidateKey(model)
       contributors.push({ key, rows: model.benchmarks ?? [] })
       selfKey.set(key, key)
+      const build = modelBuildIdentity(model)
+      if (build) builds.set(key, build)
     }
+  }
+
+  // Resolves each model's own totals first; a dated build with no own core
+  // evidence inherits the whole card of the nearest older build in its family
+  // (undated base is oldest). Identity, usage and cost stay exact to the build.
+  const resolveScores = (
+    totals: Map<string, { sum: number; n: number }>,
+    scoreOf: (entry: { sum: number; n: number }) => number,
+  ): StrengthDetail => {
+    const byFamily = new Map<string, Array<{ build: BuildIdentity; entry: { sum: number; n: number } }>>()
+    for (const [key, entry] of totals) {
+      if (entry.n <= 0) continue
+      const build = builds.get(key)
+      if (!build) continue
+      const list = byFamily.get(build.family) ?? []
+      list.push({ build, entry })
+      byFamily.set(build.family, list)
+    }
+    for (const list of byFamily.values()) {
+      list.sort((a, b) => b.build.version - a.build.version || a.build.exact.localeCompare(b.build.exact))
+    }
+    const scores = new Map<string, number>()
+    const evidence = new Map<string, number>()
+    const inherited = new Map<string, string>()
+    for (const model of models) {
+      const key = candidateKey(model)
+      const ownKey = selfKey.get(key) ?? key
+      let entry = totals.get(ownKey)
+      if (!entry || entry.n <= 0) {
+        const build = modelBuildIdentity(model)
+        if (build) {
+          const donor = (byFamily.get(build.family) ?? []).find((candidate) => candidate.build.version < build.version)
+          if (donor) {
+            entry = donor.entry
+            inherited.set(key, donor.build.exact)
+          }
+        }
+      }
+      if (entry && entry.n > 0) {
+        evidence.set(key, entry.n)
+        scores.set(key, scoreOf(entry))
+      } else {
+        scores.set(key, 0)
+      }
+    }
+    return { scores, groups: evidence, inherited }
   }
 
   // Curated core path. Collect one score per model per core view, normalize
@@ -2436,21 +2521,10 @@ export function strengthDetails(
     usableCore += 1
   }
   if (usableCore > 0) {
-    const scores = new Map<string, number>()
-    const evidence = new Map<string, number>()
-    for (const model of models) {
-      const key = candidateKey(model)
-      const entry = coreTotals.get(selfKey.get(key) ?? key)
-      const n = entry?.n ?? 0
-      scores.set(
-        key,
-        n === 0
-          ? 0
-          : ((entry?.sum ?? 0) + CORE_PRIOR_WEIGHT * 0.5) / (n + CORE_PRIOR_WEIGHT),
-      )
-      if (n > 0) evidence.set(key, n)
-    }
-    return { scores, groups: evidence }
+    return resolveScores(
+      coreTotals,
+      (entry) => (entry.sum + CORE_PRIOR_WEIGHT * 0.5) / (entry.n + CORE_PRIOR_WEIGHT),
+    )
   }
 
   // Generic fallback for a synthetic or partial catalog: percentile within
@@ -2480,24 +2554,18 @@ export function strengthDetails(
       totals.set(key, entry)
     }
   }
-  if (totals.size === 0) return { scores: percentileRanks(models, modelOutputPrice), groups: new Map() }
+  if (totals.size === 0) {
+    return { scores: percentileRanks(models, modelOutputPrice), groups: new Map(), inherited: new Map() }
+  }
   const PRIOR_WEIGHT = 3
-  const scores = new Map<string, number>()
-  const evidence = new Map<string, number>()
-  for (const model of models) {
-    const key = candidateKey(model)
-    const entry = totals.get(selfKey.get(key) ?? key)
-    if (entry) {
-      evidence.set(key, entry.n)
-      scores.set(key, (entry.sum + 0.5 * PRIOR_WEIGHT) / (entry.n + PRIOR_WEIGHT))
-    }
+  const detail = resolveScores(
+    totals,
+    (entry) => (entry.sum + 0.5 * PRIOR_WEIGHT) / (entry.n + PRIOR_WEIGHT),
+  )
+  if (detail.groups.size === 0) {
+    return { scores: percentileRanks(models, modelOutputPrice), groups: new Map(), inherited: new Map() }
   }
-  if (scores.size === 0) return { scores: percentileRanks(models, modelOutputPrice), groups: new Map() }
-  for (const model of models) {
-    const key = candidateKey(model)
-    if (!scores.has(key)) scores.set(key, 0)
-  }
-  return { scores, groups: evidence }
+  return detail
 }
 
 /** The strong axis scores alone (see `strengthDetails`). */
@@ -2585,7 +2653,10 @@ const fmtFactMonth = (value: number): string => {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`
 }
 
-const modelFactsRow = (facts: ModelFacts, strength: { score: number; groups: number } | undefined): string => {
+const modelFactsRow = (
+  facts: ModelFacts,
+  strength: { score: number; groups: number; inheritedFrom?: string } | undefined,
+): string => {
   const parts: string[] = []
   if (facts.poolSlot) parts.push(`pool pick: ${facts.poolSlot}`)
   const size: string[] = []
@@ -2613,7 +2684,8 @@ const modelFactsRow = (facts: ModelFacts, strength: { score: number; groups: num
   if (facts.cacheRatio !== undefined) parts.push(`cache-hit ${Math.round(facts.cacheRatio * 100)}%`)
   if (facts.usageRank !== undefined) parts.push(`usage #${facts.usageRank}`)
   if (strength && strength.groups > 0) {
-    parts.push(`strength ${strength.score.toFixed(2)} over ${strength.groups} benchmarks`)
+    const inherited = strength.inheritedFrom ? ` (inherited from ${strength.inheritedFrom})` : ""
+    parts.push(`strength ${strength.score.toFixed(2)} over ${strength.groups} benchmarks${inherited}`)
   }
   if (facts.releasedAt !== undefined) parts.push(`released ${fmtFactMonth(facts.releasedAt)}`)
   const caps: string[] = []
@@ -2650,6 +2722,7 @@ export function modelFactsBlock(
   models: ReadonlyArray<{ providerID: string; modelID: string }>,
   factsOf: (providerID: string, modelID: string) => ModelFacts | undefined,
   maxRowChars: number = MODEL_FACTS_MAX_ROW_CHARS,
+  benchmarks?: BenchmarkUniverse,
 ): string {
   const rows: ModelFacts[] = []
   const seen = new Set<string>()
@@ -2671,15 +2744,25 @@ export function modelFactsBlock(
     rows.map((facts) => ({
       providerID: facts.providerID,
       modelID: facts.modelID,
+      canonicalID: facts.canonicalID,
       outputCost: facts.outputCost,
       benchmarks: facts.benchmarks,
     })),
+    benchmarks,
   )
   const lines: string[] = []
   for (const facts of rows) {
     const key = candidateKey(facts)
     const groups = strength.groups.get(key)
-    const detail = groups !== undefined ? { score: strength.scores.get(key) ?? 0.5, groups } : undefined
+    const inheritedFrom = strength.inherited.get(key)
+    const detail =
+      groups !== undefined
+        ? {
+            score: strength.scores.get(key) ?? 0.5,
+            groups,
+            ...(inheritedFrom ? { inheritedFrom } : {}),
+          }
+        : undefined
     lines.push(trimFactsRow(modelFactsRow(facts, detail), maxRowChars))
   }
   return `<candidate-models>\nRelative strength is over the models listed here; a missing field means unknown.\n${lines.join("\n")}\n</candidate-models>`
@@ -3698,6 +3781,8 @@ export interface RouteInput {
   /** Catalog + public-stat facts for one offered model. Missing facts are
    * omitted from the state, never a reason to fail the turn. */
   facts?: (providerID: string, modelID: string) => ModelFacts | undefined
+  /** Catalog benchmark cards behind strength and dated-build inheritance. */
+  benchmarks?: BenchmarkUniverse
   /** Deterministic scrub applied to prompt + question state text. */
   scrub?: (text: string) => string
   /** The current model's prompt cache is still live, so a model switch is
@@ -3984,6 +4069,8 @@ export async function routeTurn(config: RouteConfig, input: RouteInput): Promise
     ? modelFactsBlock(
         options.map((option) => ({ providerID: option.providerID, modelID: option.modelID })),
         input.facts,
+        MODEL_FACTS_MAX_ROW_CHARS,
+        input.benchmarks,
       )
     : ""
   try {

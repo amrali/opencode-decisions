@@ -4904,6 +4904,7 @@ export default Plugin.define({
                   const poolSlot = poolSlotOf.get(candidateKey({ providerID, modelID }))
                   return {
                     ...catalog,
+                    ...(canonicalID ? { canonicalID } : {}),
                     ...(poolSlot ? { poolSlot } : {}),
                     cacheRatio: statsPriced ? lookup(LEADERBOARD_CACHE) : undefined,
                     ...goAllowanceFacts(providerID, modelID),
@@ -4917,6 +4918,7 @@ export default Plugin.define({
                 }
               },
               scrub: (t: string) => redactText(t).text,
+              benchmarks: BENCHMARK_SCORES,
               cacheWarm,
               // cachedJudge resolves to { reply, cached }: unwrap the reply.
               judge: async (questions: any, state: any, signal: any) =>
