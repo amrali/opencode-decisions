@@ -96,9 +96,32 @@ describe("rankPoolOrders", () => {
     // No leaderboard: the window fails open to the whole pool by cost.
     const orders = rankPoolOrders([b, a, c, noPrice], [], { review: noReview })
     expect(orders.cheap.map((m) => m.modelID)).toEqual(["a", "b", "c", "z"])
-    expect(orders.strong.map((m) => m.modelID)).toEqual(["a", "b", "c", "z"])
-    // The unscored model has no benchmark evidence, so value cannot pick it.
+    // The unscored model has no benchmark evidence, so neither strength axis ranks it.
+    expect(orders.strong.map((m) => m.modelID)).toEqual(["a", "b", "c"])
     expect(orders.value.map((m) => m.modelID)).toEqual(["a", "b", "c"])
+  })
+
+  test("price fallback keeps zero-scored models in the strong list", () => {
+    const low = { providerID: "opencode", modelID: "low", outputCost: 1 }
+    const mid = { providerID: "opencode", modelID: "mid", outputCost: 2 }
+    const high = { providerID: "opencode", modelID: "high", outputCost: 3 }
+    const orders = rankPoolOrders([low, mid, high], [], { review: noReview })
+    expect(orders.strong.map((m) => m.modelID)).toEqual(["high", "mid", "low"])
+  })
+
+  test("a strong cut with more slots than scored models fills with unscored", () => {
+    const universe = new Map([
+      ["a", [{ name: "g", score: 80 }]],
+      ["peer", [{ name: "g", score: 40 }]],
+    ])
+    const models = ["a", "b", "c"].map((modelID) => ({ providerID: "opencode", modelID, inputCost: 1, outputCost: 1 }))
+    const cut = poolCut(
+      models,
+      ["a", "b", "c"],
+      { cheap: 0, popular: 0, strong: 3, value: 0, topK: 18, minContext: 0 },
+      { benchmarks: universe },
+    )
+    expect(cut.map((m) => m.modelID)).toEqual(["a", "b", "c"])
   })
 
   test("popular is the window in leaderboard order, canonical ids matched", () => {
@@ -123,8 +146,9 @@ describe("rankPoolOrders", () => {
     })
     expect(orders.cheap.map((m) => m.modelID)).toEqual(["p"])
     expect(orders.popular.map((m) => m.modelID)).toEqual(["p"])
+    // A one-model window has no usable benchmark group, so value is empty and
+    // the strong list keeps the output-price fallback window.
     expect(orders.strong.map((m) => m.modelID)).toEqual(["p"])
-    // A one-model window has no usable benchmark group, so value is empty.
     expect(orders.value).toEqual([])
     expect(orders.consentBlocked.map((m) => m.modelID)).toEqual(["p-free"])
   })

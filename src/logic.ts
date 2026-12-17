@@ -2363,6 +2363,9 @@ export interface StrengthDetail {
   /** `candidateKey` -> exact alias of the older build whose benchmark card
    * supplied the score; absent when the model has its own core evidence. */
   inherited: Map<string, string>
+  /** True when no usable benchmark group existed, so `scores` are output-price
+   * percentiles rather than measured strength. */
+  priceFallback: boolean
 }
 
 /** Default number of benchmark views the strong axis compares: the six the
@@ -2537,7 +2540,7 @@ export function strengthDetails(
         scores.set(key, 0)
       }
     }
-    return { scores, groups: evidence, inherited }
+    return { scores, groups: evidence, inherited, priceFallback: false }
   }
 
   // Curated core path. Collect one score per model per core view, normalize
@@ -2614,7 +2617,12 @@ export function strengthDetails(
     }
   }
   if (totals.size === 0) {
-    return { scores: percentileRanks(models, modelOutputPrice), groups: new Map(), inherited: new Map() }
+    return {
+      scores: percentileRanks(models, modelOutputPrice),
+      groups: new Map(),
+      inherited: new Map(),
+      priceFallback: true,
+    }
   }
   const PRIOR_WEIGHT = 3
   const detail = resolveScores(
@@ -2622,7 +2630,12 @@ export function strengthDetails(
     (entry) => (entry.sum + 0.5 * PRIOR_WEIGHT) / (entry.n + PRIOR_WEIGHT),
   )
   if (detail.groups.size === 0) {
-    return { scores: percentileRanks(models, modelOutputPrice), groups: new Map(), inherited: new Map() }
+    return {
+      scores: percentileRanks(models, modelOutputPrice),
+      groups: new Map(),
+      inherited: new Map(),
+      priceFallback: true,
+    }
   }
   return detail
 }
@@ -3020,7 +3033,9 @@ export function poolCut(
  * the cheap axis the cuts use, unknown costs last, ties by model id),
  * `popular` is leaderboard order, `strong` is benchmark strength by the
  * same window-relative scores the cuts compare, and `value` is that score
- * divided by real cost (models without benchmark evidence are not ranked).
+ * divided by real cost (models without benchmark evidence are not ranked on
+ * either axis; when no benchmark group is usable the strong list keeps the
+ * output-price fallback order and value stays empty).
  * With no usable leaderboard the window fails open to the whole pool ranked
  * by blended price, so a degraded ranking still shows candidates.
  *
@@ -3056,7 +3071,10 @@ export function rankPoolOrders(
   const { window } = poolWindows(models, leaderboard, defaultCfg, reviewCfg, options.consent, options.benchmarks, views)
   const detail = strengthDetails(window, options.benchmarks, views)
   const cheap = cheapestModels(window, window.length, poolRunCost)
-  const strong = strongestModels(window, window.length, (model) => detail.scores.get(candidateKey(model)))
+  const strongPool = detail.priceFallback
+    ? window
+    : window.filter((model) => (detail.groups.get(candidateKey(model)) ?? 0) > 0)
+  const strong = strongestModels(strongPool, strongPool.length, (model) => detail.scores.get(candidateKey(model)))
   const value = valueModels(window, window.length, detail.scores, detail.groups)
   return { cheap, popular: [...window], strong, value, consentBlocked: blocked }
 }
