@@ -2133,6 +2133,65 @@ function modelBuildIdentity(model: { modelID: string; canonicalID?: string }): B
   return buildIdentity(model.canonicalID) ?? buildIdentity(model.modelID)
 }
 
+interface StrengthOrderKey {
+  groupRank: number
+  groupID: string
+  family: string
+  version: number
+  usageRank: number
+  modelID: string
+}
+
+/** Total-order keys for equal-strength tie-breaks: family groups order by
+ * their best member's usage rank (then model id, then family), and inside one
+ * family newer dated builds come before older ones ahead of usage and id.
+ * Computing the keys over the whole pool keeps the comparator transitive. */
+function strengthOrderKeys(pool: readonly PoolModel[]): Map<string, StrengthOrderKey> {
+  const families = new Map<string, { family: string; version: number }>()
+  const groupBest = new Map<string, { rank: number; id: string }>()
+  for (const model of pool) {
+    const key = candidateKey(model)
+    const build = modelBuildIdentity(model)
+    const family = build?.family ?? `\u0000${key}`
+    families.set(key, { family, version: build?.version ?? UNDATED_BUILD })
+    const rank = model.usageRank ?? Number.POSITIVE_INFINITY
+    const best = groupBest.get(family)
+    if (!best || rank < best.rank || (rank === best.rank && model.modelID < best.id)) {
+      groupBest.set(family, { rank, id: model.modelID })
+    }
+  }
+  const keys = new Map<string, StrengthOrderKey>()
+  for (const model of pool) {
+    const key = candidateKey(model)
+    const family = families.get(key)!
+    const best = groupBest.get(family.family)!
+    keys.set(key, {
+      groupRank: best.rank,
+      groupID: best.id,
+      family: family.family,
+      version: family.version,
+      usageRank: model.usageRank ?? Number.POSITIVE_INFINITY,
+      modelID: model.modelID,
+    })
+  }
+  return keys
+}
+
+function compareStrengthOrder(
+  keys: ReadonlyMap<string, StrengthOrderKey>,
+  a: PoolModel,
+  b: PoolModel,
+): number {
+  const ka = keys.get(candidateKey(a))!
+  const kb = keys.get(candidateKey(b))!
+  if (ka.groupRank !== kb.groupRank) return ka.groupRank - kb.groupRank
+  if (ka.groupID !== kb.groupID) return ka.groupID < kb.groupID ? -1 : 1
+  if (ka.family !== kb.family) return ka.family < kb.family ? -1 : 1
+  if (ka.version !== kb.version) return kb.version - ka.version
+  if (ka.usageRank !== kb.usageRank) return ka.usageRank - kb.usageRank
+  return ka.modelID < kb.modelID ? -1 : ka.modelID > kb.modelID ? 1 : 0
+}
+
 function compareModelIDs(a: PoolModel, b: PoolModel): number {
   return a.modelID < b.modelID ? -1 : a.modelID > b.modelID ? 1 : 0
 }
@@ -2577,14 +2636,16 @@ export function strengthScores(
   return strengthDetails(models, universe, benchmarkViews).scores
 }
 
-/** The `n` highest scores (unknown last). Equal scores break toward the
- * more-used model, then the model id. `scoreOf` defaults to output price for
- * callers outside the default-pool split. */
+/** The `n` highest scores (unknown last). Equal scores prefer the newer dated
+ * build within a family, and order family groups by best usage rank then model
+ * id. `scoreOf` defaults to output price for callers outside the default-pool
+ * split. */
 export function strongestModels(
   pool: readonly PoolModel[],
   n: number,
   scoreOf: (model: PoolModel) => number | undefined = modelOutputPrice,
 ): PoolModel[] {
+  const order = strengthOrderKeys(pool)
   return [...pool]
     .sort((a, b) => {
       const sa = scoreOf(a)
@@ -2592,9 +2653,7 @@ export function strongestModels(
       const va = sa ?? Number.NEGATIVE_INFINITY
       const vb = sb ?? Number.NEGATIVE_INFINITY
       if (va !== vb) return vb - va
-      const ra = a.usageRank ?? Number.POSITIVE_INFINITY
-      const rb = b.usageRank ?? Number.POSITIVE_INFINITY
-      return ra !== rb ? ra - rb : compareModelIDs(a, b)
+      return compareStrengthOrder(order, a, b)
     })
     .slice(0, Math.max(0, n))
 }
@@ -2602,8 +2661,8 @@ export function strongestModels(
 /** The `n` best strength-per-cost models. Only models with benchmark evidence
  * qualify: a model with no core views scores zero on the strong axis, which
  * would otherwise make the cheapest unscored model look like the best value. A zero real cost is infinite value (a paid-everything comparison
- * cannot beat it); an unknown cost excludes the model. Ties break by usage
- * rank then model id, matching the other axes. */
+ * cannot beat it); an unknown cost excludes the model. Equal ratios prefer the
+ * newer dated build in the same family, then break by usage rank and model id. */
 export function valueModels(
   pool: readonly PoolModel[],
   n: number,
@@ -2618,15 +2677,14 @@ export function valueModels(
     if (score === undefined || cost === undefined) return undefined
     return cost <= 0 ? Number.POSITIVE_INFINITY : score / cost
   }
+  const order = strengthOrderKeys(pool)
   return [...pool]
     .filter((model) => ratio(model) !== undefined)
     .sort((a, b) => {
       const va = ratio(a) ?? Number.NEGATIVE_INFINITY
       const vb = ratio(b) ?? Number.NEGATIVE_INFINITY
       if (va !== vb) return vb - va
-      const ra = a.usageRank ?? Number.POSITIVE_INFINITY
-      const rb = b.usageRank ?? Number.POSITIVE_INFINITY
-      return ra !== rb ? ra - rb : compareModelIDs(a, b)
+      return compareStrengthOrder(order, a, b)
     })
     .slice(0, Math.max(0, n))
 }

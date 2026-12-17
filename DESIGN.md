@@ -231,7 +231,8 @@ pin storage). Rationale worth remembering when extending it:
   dated builds distinct; only duplicate cards for one exact name merge newest
   first. A dated build with no own curated-view evidence inherits the whole
   card of the nearest older build in its family (an undated base is oldest),
-  while identity, usage and cost stay exact to the build. When no core view is usable the axis falls back to the
+  while identity, usage and cost stay exact to the build; equal strength
+  scores prefer the newer build. When no core view is usable the axis falls back to the
   original within-group percentile mean, and when no group is usable at all
   to the measured output price and then the list price. Usage is the tie-break. On the
   2026-11-03 eligible window this puts `deepseek-v4.1-flash`,

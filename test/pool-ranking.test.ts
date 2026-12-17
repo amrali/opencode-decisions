@@ -129,6 +129,43 @@ describe("rankPoolOrders", () => {
     expect(orders.consentBlocked.map((m) => m.modelID)).toEqual(["p-free"])
   })
 
+  test("equal strength prefers the newer dated build, even over usage rank", () => {
+    const universe = new Map([
+      ["m-1017", [{ name: "g", score: 80 }]],
+      ["peer", [{ name: "g", score: 60 }]],
+      ["low", [{ name: "g", score: 40 }]],
+    ])
+    const old = {
+      providerID: "opencode",
+      modelID: "old",
+      canonicalID: "lab/m-1017",
+      inputCost: 1,
+      outputCost: 1,
+      usageRank: 1,
+    }
+    const newer = {
+      providerID: "opencode",
+      modelID: "new",
+      canonicalID: "lab/m-1214",
+      inputCost: 1,
+      outputCost: 1,
+      usageRank: 2,
+    }
+    const orders = rankPoolOrders([old, newer], ["m-1017", "m-1214"], {
+      review: noReview,
+      benchmarks: universe,
+    })
+    expect(orders.strong.map((m) => m.modelID)).toEqual(["new", "old"])
+    expect(orders.value.map((m) => m.modelID)).toEqual(["new", "old"])
+    const cut = poolCut(
+      [old, newer],
+      ["m-1017", "m-1214"],
+      { cheap: 0, popular: 0, strong: 1, value: 0, topK: 18, minContext: 0 },
+      { benchmarks: universe },
+    )
+    expect(cut.map((m) => m.modelID)).toEqual(["new"])
+  })
+
   test("an empty pool ranks nothing", () => {
     const orders = rankPoolOrders([], ["p"])
     expect(orders.cheap).toEqual([])

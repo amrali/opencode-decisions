@@ -559,6 +559,19 @@ describe("cheapestModels / strongestModels", () => {
     expect(strongestModels(models, 3).map((m) => m.modelID)).toEqual(["listed-strong", "a-tie", "b-tie"])
   })
 
+  test("equal scores order family groups by best usage and put newer builds first", () => {
+    const newer = { providerID: "opencode", modelID: "new", canonicalID: "lab/f-1214", usageRank: 3 }
+    const older = { providerID: "opencode", modelID: "old", canonicalID: "lab/f-1017", usageRank: 1 }
+    const other = { providerID: "opencode", modelID: "other", canonicalID: "lab/g-1", usageRank: 2 }
+    for (const pool of [
+      [newer, older, other],
+      [other, older, newer],
+      [older, other, newer],
+    ]) {
+      expect(strongestModels(pool, 3, () => 1).map((m) => m.modelID)).toEqual(["new", "old", "other"])
+    }
+  })
+
   test("unknown prices sort last in both directions", () => {
     const withMissing = [...pool, poolModel("d", undefined, undefined)]
     expect(cheapestModels(withMissing, 4).map((m) => m.modelID)).toEqual(["b", "c", "a", "d"])
