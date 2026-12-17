@@ -1818,13 +1818,14 @@ describe("pool size and cost helpers", () => {
     expect(modelCacheCost(null)).toBeUndefined()
   })
 
-  test("duplicate provider entries keep the cheaper one, ties keep the first", () => {
+  test("duplicate provider entries keep the cheaper one, equal price prefers opencode-go", () => {
     const expensive = { providerID: "opencode", modelID: "x", inputCost: 1, outputCost: 2 }
     const cheap = { providerID: "opencode-go", modelID: "x", inputCost: 0.5, outputCost: 1 }
     expect(cheaperPoolModel(expensive, cheap).providerID).toBe("opencode-go")
     expect(cheaperPoolModel(cheap, expensive).providerID).toBe("opencode-go")
     const tie = { ...expensive, providerID: "opencode-go" }
-    expect(cheaperPoolModel(expensive, tie).providerID).toBe("opencode")
+    expect(cheaperPoolModel(expensive, tie).providerID).toBe("opencode-go")
+    expect(cheaperPoolModel(tie, expensive).providerID).toBe("opencode-go")
   })
 })
 

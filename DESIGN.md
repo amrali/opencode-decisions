@@ -165,7 +165,8 @@ pin storage). Rationale worth remembering when extending it:
   `time.deprecated`, tool support, and a context window. Duplicate models
   collapse by canonical identity (or by model id for Console plans before
   identities are known) to the provider with the lower cache-adjusted run
-  cost (the same model is often cheaper on `opencode-go`), ranked by the
+  cost (the same model is often cheaper on `opencode-go`; an equal price
+  prefers `opencode-go` over `opencode`), ranked by the
   public leaderboard, truncated to the top 18. Canonical identity is exact:
   dated builds (`-1017`, `-1214`) are distinct canonical models and never
   collapse together. Leaderboard ids are matched structurally: `-free` and

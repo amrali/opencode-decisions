@@ -2317,13 +2317,20 @@ export function parseTrainingConsent(body: unknown): TrainingConsent | undefined
 /** Chooses between two entries for the same model id (the two Console plans
  * both serve it): the cheaper run cost wins - cache-adjusted token cost scaled
  * by the Go allowance, not the raw list price, so an entry whose plan makes
- * the same token effectively cheaper survives even at a higher list price. A
- * tie or unknown cost keeps the first entry, so the projection stays
- * deterministic. */
+ * the same token effectively cheaper survives even at a higher list price. On
+ * an equal finite price the Go plan entry represents the model over the
+ * pay-as-you-go Console one; otherwise a tie or unknown cost keeps the first
+ * entry, so the projection stays deterministic. */
 export function cheaperPoolModel(prior: PoolModel, next: PoolModel): PoolModel {
   const priorCost = poolRunCost(prior) ?? NO_COST
   const nextCost = poolRunCost(next) ?? NO_COST
-  return nextCost < priorCost ? next : prior
+  if (nextCost < priorCost) return next
+  if (nextCost > priorCost) return prior
+  if (priorCost !== NO_COST) {
+    if (prior.providerID === "opencode" && next.providerID === "opencode-go") return next
+    if (prior.providerID === "opencode-go" && next.providerID === "opencode") return prior
+  }
+  return prior
 }
 
 /** 0..1 percentile ranks (1 = highest) keyed by `candidateKey`, for the models
